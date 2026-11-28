@@ -11,7 +11,7 @@ This is a greenfield, spec-driven full-stack application built with Kiro's Spec-
 
 ## Status
 
-🟢 **Foundation implemented.** The public website shell, the ten public routes, the Editorial Beauty Experience design tokens, the error and 404 pages, and the unit-test setup are in place. The homepage shows confirmed brand copy; the other nine public pages are clearly marked "coming soon" placeholders.
+🟢 **Foundation and homepage implemented.** The public website shell, the ten public routes, the Editorial Beauty Experience design tokens, the error and 404 pages, and the unit-test setup are in place. The homepage is a complete eleven-section editorial page. It uses confirmed brand copy, plus clearly labelled concept artwork and temporary development copy where genuine content does not exist yet (see [Homepage](#homepage)). The other nine public pages are clearly marked "coming soon" placeholders.
 
 Not built yet (each arrives in its own feature spec): page content beyond the homepage, appointment booking, the Supabase database, the admin dashboard, and artwork uploads. See `docs/ROADMAP.md`, `.kiro/steering/` and `docs/ASSUMPTIONS.md`.
 
@@ -43,7 +43,7 @@ Exact dependency versions are pinned at install time against the latest stable r
 
 **Public:** `/` `/services` `/lookbook` `/love-notes` `/your-art` `/about` `/book` `/contact` `/privacy` `/terms`
 
-All ten public routes exist. `/` shows the brand landing; the others show a "coming soon" placeholder. Unknown URLs return a 404 page.
+All ten public routes exist. `/` shows the editorial homepage; the others show a "coming soon" placeholder. Unknown URLs return a 404 page.
 
 **Admin (protected, planned):** `/admin/login` `/admin` `/admin/appointments` `/admin/services` `/admin/lookbook` `/admin/testimonials` `/admin/artworks` `/admin/availability` `/admin/settings`
 
@@ -120,13 +120,13 @@ These directories exist in the repository today.
 | Directory | Responsibility |
 | --- | --- |
 | `app/` | App Router routes and layouts: the root layout (`layout.tsx`), the global stylesheet and design tokens (`globals.css`), self-hosted fonts (`fonts/`), the root error boundary (`error.tsx`), the 404 page (`not-found.tsx`), and the `(public)/` route group with the ten public pages, their layout and their error boundary. |
-| `components/` | Reusable UI. `components/layout/` holds the shell components (announcement bar, header, navigation, mobile menu, footer, wordmark, booking button, social links) and shared page pieces (page container, placeholder page, error message). |
-| `lib/` | Non-UI logic. `lib/config/` holds the typed business configuration (`business.ts`) and the page-metadata helper. |
-| `types/` | Shared TypeScript type definitions, with no runtime code. |
+| `components/` | Reusable UI. `components/layout/` holds the shell components (announcement bar, header, navigation, mobile menu, footer, wordmark, booking button, social links) and shared page pieces (page container, placeholder page, error message). `components/home/` holds the homepage: four shared pieces and one component per section (see [Homepage](#homepage)). |
+| `lib/` | Non-UI logic. `lib/config/` holds the typed business configuration (`business.ts`) and the page-metadata helper. `lib/content/` holds the homepage content module (`homepage.ts`) and its image registry (`homepage-images.ts`). |
+| `types/` | Shared TypeScript type definitions, with no runtime code: `business.ts` for the business configuration and `homepage.ts` for the homepage content. |
 | `tests/` | The single location for Vitest unit tests, plus the test setup file (`setup.ts`). |
-| `docs/` | Project documents: assumptions and unconfirmed facts, the roadmap, and the image manifest (which sets the descriptive alt-text pattern for images). |
+| `docs/` | Project documents: assumptions and unconfirmed facts, the roadmap, and the image manifest (the descriptive alt-text pattern for images, plus the table of homepage concept-artwork alt text). |
 | `.kiro/` | Kiro project files: feature specs in `.kiro/specs/` and project guidance in `.kiro/steering/`. |
-| `public/` | Static files served as-is. It is currently empty and not tracked by Git, so a fresh clone does not contain it; it is created when the first asset is added. |
+| `public/` | Static files served as-is. `public/images/` holds the 12 homepage concept artwork SVGs in the `hero/`, `lookbook/` and `clients/` subfolders. They are original concept artwork, not photography. |
 
 ### Reserved directories (not created yet)
 
@@ -139,7 +139,7 @@ These are planned locations. Each is created only when its first real file is ad
 | `lib/validation/` | Zod validation schemas. |
 | `lib/services/` | Server-side business logic, such as booking rules. |
 | `lib/utils/` | Small shared helpers. |
-| `public/images/` | Images, in the `hero/`, `services/`, `lookbook/`, `artist/`, `clients/` and `branding/` subfolders listed in `docs/IMAGE_MANIFEST.md`. |
+| `public/images/services/`, `artist/`, `branding/` | The remaining image subfolders listed in `docs/IMAGE_MANIFEST.md`. (`hero/`, `lookbook/` and `clients/` exist today and hold concept artwork.) |
 | `app/admin/` | The protected admin area (see below). |
 
 ### Generated, tooling and local directories
@@ -161,6 +161,28 @@ The root also holds configuration files (`package.json`, `tsconfig.json`, `next.
 - **Public layout (`app/(public)/layout.tsx`)** adds the public shell in this order: announcement bar, header (with the single navigation landmark), one `<main>`, footer. It applies only to routes inside the `(public)` route group. The group name adds no URL segment, so `app/(public)/services/` is served at `/services`. Pages inside it must not render their own `<main>`.
 - **Admin boundary (reserved).** The future admin area will live **outside** the `(public)` group, in `app/admin/` with its own `app/admin/layout.tsx`. It will inherit only the root layout, so the public announcement bar, navigation and footer never appear in the admin dashboard. Nothing in `app/admin/` exists yet.
 - **Errors and 404.** `app/(public)/error.tsx` handles errors in public pages and keeps the shell in place. `app/error.tsx` is the fallback for other segments, including errors in the public layout itself. `app/not-found.tsx` is a deliberately slim 404 page (the wordmark and a link home), because Next.js includes the root not-found page in every route's payload.
+
+### Homepage
+
+The `/` route renders eleven sections, in this order, inside the public layout: Hero, Brand Introduction, Signature Nail Artistry, Featured Services, Your Art Introduction, How It Works, Meet The Artist, The Love Notes, Client Canvas, Instagram-Inspired Showcase and the Booking call to action. Every section is a Server Component. The homepage adds no Client Component and no dependency.
+
+| Location | Responsibility |
+| --- | --- |
+| `app/(public)/page.tsx` | Awaits `getHomepageContent()` and renders the eleven sections in order. |
+| `components/home/` | Four shared pieces (`HomeSection`, `EditorialImage`, `DemoNotice`, `CtaLink`) and one component per section. Sections receive typed `content` props and import types only, never the content module or the business configuration. |
+| `lib/content/` | `homepage.ts` holds `getHomepageContent()`, the single data seam (async, so a later data source can replace it without changing any section), and `TEMPORARY_DEVELOPMENT_COPY`. `homepage-images.ts` is the image registry: path, size and alt text. |
+| `types/homepage.ts` | The content types. They have no field for a price, duration, artist detail or review, so none can be rendered. |
+| `public/images/` | The 12 concept artwork SVGs. |
+| `tests/` | `hero-section`, `home-page`, `homepage-content`, `homepage-assets` and `homepage-tokens` tests. |
+
+**What is confirmed and what is not.**
+
+- **Confirmed copy and facts** (headline, tagline, call-to-action labels, Your Art copy, name, location, Instagram link) come from `lib/config/business.ts` and are not retyped.
+- **Concept artwork** is abstract SVG made for this project. It is not photography, not client work and not Instagram content. Each piece has alt text that starts "Concept artwork:" and sits under a visible "Concept artwork" caption. Until genuine Nail Up photography exists, two homepage requirements (2.5 and 3.2) stay unmet by design.
+- **Temporary development copy** is the wording in `TEMPORARY_DEVELOPMENT_COPY`: the demonstration and draft-process notices, the "awaiting business confirmation" lines and the concept-artwork captions. It labels or stands in for unconfirmed content. It is **not approved launch copy**. Replace it with owner-approved copy, or remove it together with the content it labels, before launch.
+- **Never shown on the homepage:** the street address, opening hours, prices, durations, artist details, reviews and ratings.
+
+`docs/ASSUMPTIONS.md` lists each temporary item, when it is replaced, and the follow-up for the concept artwork.
 
 ---
 

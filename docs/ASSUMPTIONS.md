@@ -34,6 +34,50 @@ English Canadian spelling, and all brand copy).
 - **Artwork submissions** default to private + pending; never auto-published; two content fields only (client name, image); JPEG/PNG/WebP; ≤ 8 MB; validated server-side.
 - **Initial admin** is created through a documented secure process (seed/CLI/Supabase dashboard), never a public signup route.
 
+## Temporary compromises
+
+### Homepage concept artwork (Feature Spec 02, nail-up-homepage)
+
+Approved as a temporary implementation compromise (decision A in
+`.kiro/specs/nail-up-homepage/design.md`).
+
+- **What:** the homepage uses original, abstract SVG **concept artwork** in place of photography,
+  because no genuine Nail Up photography exists yet.
+- **Unmet requirements:** homepage Requirement **2.5** (an editorial nail photograph in the Hero) and
+  Requirement **3.2** (an editorial showcase of Nail Up's artistry) stay **unmet** until genuine
+  Nail Up photography is available. Their wording is unchanged.
+- **Safeguards:** concept artwork is never presented as genuine client work or real Nail Up
+  photography. Every artwork has alt text beginning "Concept artwork:" and a visible "Concept
+  artwork" caption. The Client Canvas caption says "Not client work", and the Instagram showcase
+  caption says "Not Instagram posts".
+- **Follow-up, when genuine photography is available:**
+  1. Replace each SVG with the real photograph (or properly licensed asset) in
+     `public/images/`, with permission recorded for any client work.
+  2. Update the image registry (`lib/content/homepage-images.ts`) and the marked "Homepage concept
+     artwork" table in `docs/IMAGE_MANIFEST.md` with accurate alt text and dimensions.
+  3. Add `sizes` to each `next/image`, and aspect-ratio frames if photo ratios differ from the
+     layout.
+  4. Remove the "Concept artwork" captions for the replaced images, and update the homepage tests
+     that expect concept artwork (alt prefix, captions, SVG asset rules).
+  5. Re-verify Requirements 2.5 and 3.2 and mark them met.
+
+### Homepage temporary development copy (Feature Spec 02, nail-up-homepage)
+
+The following homepage wording is **temporary development content, not approved launch copy**. It
+labels or stands in for unconfirmed content and must be replaced with owner-approved copy, or
+removed with the content it labels, before launch. The full list is in the "Homepage copy" table of
+`.kiro/specs/nail-up-homepage/design.md`.
+
+| Wording | Replaced or removed when |
+| --- | --- |
+| "Demonstration" notice and "Details awaiting business confirmation." (Featured Services) | The owner confirms the service menu |
+| "Draft process" notice (How It Works) | The owner confirms the booking steps |
+| "Artist profile awaiting business confirmation." (Meet The Artist) | The owner approves the artist profile |
+| "Concept artwork" captions (Hero, Signature Nail Artistry, Client Canvas, Instagram showcase) | Genuine photography or approved client work replaces the concept artwork |
+
+The Instagram showcase heading "A Little Nail Inspiration" is approved copy, used until genuine
+Instagram content is available.
+
 ## Reference sites
 
 Studied for inspiration only (service presentation, photography, navigation, galleries, booking UX,

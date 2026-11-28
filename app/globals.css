@@ -172,3 +172,18 @@
     background-color: var(--button-secondary-bg-hover);
   }
 }
+
+/* Text link: a hairline underline that appears on hover. */
+@utility text-link {
+  display: inline-block;
+  padding-block: var(--spacing-xs);
+  border-bottom: var(--border-width-hairline) solid transparent;
+  text-decoration: none;
+  transition-property: border-color, color;
+  transition-duration: var(--motion-duration);
+  transition-timing-function: var(--motion-ease);
+
+  &:hover {
+    border-bottom-color: currentColor;
+  }
+}

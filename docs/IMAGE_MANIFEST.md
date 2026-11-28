@@ -44,3 +44,28 @@ public/images/branding/
 Categories to represent in the lookbook: French, Chrome, Aura, Minimal, Bridal, Bold, 3D Art,
 Custom, Seasonal. Add more numbered samples per category as real assets arrive. All alt text must be
 descriptive for accessibility.
+
+## Homepage concept artwork
+
+Original SVG concept artwork used on the homepage until genuine Nail Up photography is available
+(Feature Spec 02, decision A; see `docs/ASSUMPTIONS.md`). It is never presented as real Nail Up
+photography, client work or Instagram posts. The table below is the alt-text source checked by the
+homepage tests: keep it in sync with `lib/content/homepage-images.ts`, keep exactly four columns,
+and never use `|` inside alt text.
+
+<!-- homepage-concept-artwork:start -->
+| File | Folder | Intrinsic size | Alt text |
+| --- | --- | --- | --- |
+| concept-hero-main.svg | hero/ | 1200×1600 | Concept artwork: a stylised hand with four long almond nails in plum, chrome, espresso and blush, set against a blush arch |
+| concept-hero-accent.svg | hero/ | 1000×1000 | Concept artwork: a fingertip with an oversized mirror-chrome almond nail on a champagne circle |
+| concept-artistry-01.svg | lookbook/ | 1000×1250 | Concept artwork: five almond nails fanned in an arc, each with a different design: French tip, chrome, aura, minimal line and dot, and plum with a champagne stripe |
+| concept-artistry-02.svg | lookbook/ | 1000×1000 | Concept artwork: sweeping polish-stroke swatches in muted blush, dusty rose, plum and champagne, with a small espresso nail and a chrome swatch |
+| concept-artistry-03.svg | lookbook/ | 1200×1600 | Concept artwork: a tall coffin nail with sculpted cream flowers and chrome pearl accents on deep espresso |
+| concept-canvas-01.svg | clients/ | 1000×1250 | Concept artwork: a line sketch of an almond nail above five colour swatches on a tilted cream card |
+| concept-canvas-02.svg | clients/ | 1000×1250 | Concept artwork: three stiletto nails with soft aura gradients in plum, dusty rose and champagne on muted blush |
+| concept-canvas-03.svg | clients/ | 1000×1250 | Concept artwork: four squoval nails in milky cream joined by flowing espresso line art on champagne |
+| concept-feed-01.svg | lookbook/ | 1000×1000 | Concept artwork: two almond nails with ivory French tips on dusty rose |
+| concept-feed-02.svg | lookbook/ | 1000×1000 | Concept artwork: a mirror-chrome coffin nail inside fine chrome rings on deep espresso |
+| concept-feed-03.svg | lookbook/ | 1000×1000 | Concept artwork: a muted blush almond nail with a single plum dot over a grid of small plum dots |
+| concept-feed-04.svg | lookbook/ | 1000×1000 | Concept artwork: a champagne almond nail with a curved row of pearls inside an ivory arch on muted blush |
+<!-- homepage-concept-artwork:end -->
