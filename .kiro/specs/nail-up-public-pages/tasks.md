@@ -322,68 +322,68 @@ Scope guardrails for every task:
   - _Requirements: 4.1, 5.1, 13.12_
 
 - [ ] 14. Love Notes page (`/love-notes`) (Blocked by G1)
-  - [ ] 14.1 Create the Love Notes components in `components/love-notes/`
+  - [x] 14.1 Create the Love Notes components in `components/love-notes/`
     - **Blocked by:** G1 (task 2), 6.4, 7.3, 5.3.
     - `testimonial-quote.tsx` (semantic `blockquote`, attribution element, photo only if `clientPhoto` exists, "Demonstration" label iff demonstration, "authentic customer review" wording only for `genuine`, no rating, no placeholder avatar), `all-demo-notice.tsx` (shown iff every published testimonial is demonstration), `empty-testimonials.tsx` (invitation plus `/book` link), `love-notes-page-content.tsx` (awaits `getTestimonials()`, stable partition featured first, booking CTA). Server Components only.
     - Acceptance check: `npm run typecheck` and `npm run lint` exit 0.
     - _Requirements: 6.1 to 6.7, 6.10, 6.12 to 6.15_
-  - [ ] 14.2 Replace the placeholder in `app/(public)/love-notes/page.tsx`
+  - [x] 14.2 Replace the placeholder in `app/(public)/love-notes/page.tsx`
     - **Blocked by:** G1 (task 2), 14.1.
     - `PageHeader`, `LoveNotesPageContent`, unique `Metadata`. The homepage Love Notes section stays unchanged.
     - Acceptance check: `npm run build` exits 0 with `/love-notes` static; `npm run typecheck` and `npm run lint` exit 0.
     - _Requirements: 1.1, 1.7, 1.11, 6.15, 11.2, 11.7, 13.13_
-  - [ ] 14.3 Write `tests/love-notes-empty-state.test.tsx`
+  - [x] 14.3 Write `tests/love-notes-empty-state.test.tsx`
     - **Blocked by:** G1 (task 2), 14.1, 14.2.
     - Zero published testimonials renders the invitation and `/book` link; all-demonstration data renders the notice; featured ordering example.
     - Acceptance check: `npm test` passes.
     - _Requirements: 6.1, 6.13, 6.14_
-  - [ ] 14.4 Write the Property 18 test (Blocked by G2)
+  - [x] 14.4 Write the Property 18 test (Blocked by G2)
     - **Blocked by:** G2 (task 3), G1 (task 2), 14.1.
     - **Property 18: Love Notes stable partition, featured first**, in `tests/love-notes-page.test.tsx`.
     - **Validates: Requirements 6.1**
-  - [ ] 14.5 Write the Property 19 test (Blocked by G2)
+  - [x] 14.5 Write the Property 19 test (Blocked by G2)
     - **Blocked by:** G2 (task 3), G1 (task 2), 14.1.
     - **Property 19: Testimonial rendering is complete and authenticity-correct**, in `tests/love-notes-page.test.tsx`.
     - **Validates: Requirements 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.10**
-  - [ ] 14.6 Write the Property 20 test (Blocked by G2)
+  - [x] 14.6 Write the Property 20 test (Blocked by G2)
     - **Blocked by:** G2 (task 3), G1 (task 2), 14.1.
     - **Property 20: Love Notes never renders a rating**, in `tests/love-notes-page.test.tsx`.
     - **Validates: Requirements 6.12**
-  - [ ] 14.7 Write the Property 21 test (Blocked by G2)
+  - [x] 14.7 Write the Property 21 test (Blocked by G2)
     - **Blocked by:** G2 (task 3), G1 (task 2), 14.1.
     - **Property 21: All-demonstration notice tracks the authenticity mix**, in `tests/love-notes-page.test.tsx`.
     - **Validates: Requirements 6.13**
 
 - [ ] 15. About page (`/about`) (Blocked by G1)
-  - [ ] 15.1 Create the About components in `components/about/`
+  - [x] 15.1 Create the About components in `components/about/`
     - **Blocked by:** G1 (task 2), 6.2, 6.5, 7.3, 5.3.
     - `artist-field.tsx` (renders the value or `AwaitingConfirmation`, identical wording and presentation for all seven fields; an absent `qualifications` or `awards` renders `AwaitingConfirmation`, never an empty list or empty heading, and an empty array cannot reach the page because the schema rejects it), `specialties-section.tsx` (derived only from the categories of published Services, as their display names in the fixed category order; Business_Config has no specialties field and supplies no specialty values, only surrounding business facts such as the location; no new Business_Config field; no hardcoded claims), `about-page-content.tsx` (awaits `getArtistProfile()` and `getServices()`; four sections in order: Artist introduction, Philosophy, Specialties, Studio experience; location from `businessConfig`, no street address or hours; booking CTA and a `/contact` link; artist photo through `next/image` with alt and `sizes` only when `photo` exists, using `preload` only in that case and never with `loading="lazy"`). No artist claim is hardcoded outside the content source.
     - Acceptance check: `npm run typecheck` and `npm run lint` exit 0.
     - _Requirements: 7.1 to 7.11, 9.10, 9.13_
-  - [ ] 15.2 Replace the placeholder in `app/(public)/about/page.tsx`
+  - [x] 15.2 Replace the placeholder in `app/(public)/about/page.tsx`
     - **Blocked by:** G1 (task 2), 15.1.
     - `PageHeader`, `AboutPageContent`, unique `Metadata`.
     - Acceptance check: `npm run build` exits 0 with `/about` static; `npm run typecheck` and `npm run lint` exit 0.
     - _Requirements: 1.1, 1.7, 1.11, 11.2, 13.13_
-  - [ ] 15.3 Write `tests/about-page-structure.test.tsx`
+  - [x] 15.3 Write `tests/about-page-structure.test.tsx`
     - **Blocked by:** G1 (task 2), 15.1, 15.2.
     - Four sections in order; Awaiting_Confirmation for each of the seven absent fields (Requirement 13.9), with no empty `<ul>`/`<ol>` or empty heading rendered for `qualifications` or `awards`; location shown, no street address or hours; booking and `/contact` links; no `preload` when the photo is absent.
     - Acceptance check: `npm test` passes.
     - _Requirements: 7.1, 7.3, 7.6, 7.8, 13.9_
-  - [ ] 15.4 Write the Property 22 test (Blocked by G2)
+  - [x] 15.4 Write the Property 22 test (Blocked by G2)
     - **Blocked by:** G2 (task 3), G1 (task 2), 15.1.
     - **Property 22: Awaiting_Confirmation_State renders for exactly the absent Artist_Profile fields**, in `tests/about-page.test.tsx`. Generated present values are non-blank strings, positive integers and non-empty arrays of non-blank strings; absent means the field is omitted. No empty list or empty heading is ever rendered.
     - **Validates: Requirements 7.3, 7.11**
-  - [ ] 15.5 Write the Property 23 test (Blocked by G2)
+  - [x] 15.5 Write the Property 23 test (Blocked by G2)
     - **Blocked by:** G2 (task 3), G1 (task 2), 15.1.
     - **Property 23: Specialties are derived from Service_Categories, not hardcoded**, in `tests/about-page.test.tsx`. The list equals the distinct display names of the published Services' categories in the fixed order; Business_Config contributes no specialty values.
     - **Validates: Requirements 7.5**
-  - [ ] 15.6 Write the Property 24 test (Blocked by G2)
+  - [x] 15.6 Write the Property 24 test (Blocked by G2)
     - **Blocked by:** G2 (task 3), G1 (task 2), 15.1.
     - **Property 24: Artist photograph presence/absence**, in `tests/about-page.test.tsx`.
     - **Validates: Requirements 7.7**
 
-- [ ] 16. Checkpoint — Love Notes and About
+- [x] 16. Checkpoint — Love Notes and About
   - **Blocked by:** G1 (task 2); sequenced after 14 and 15.
   - Ensure all tests pass, ask the user if questions arise. Present `/love-notes` and `/about` for review; confirm only demonstration content and Awaiting_Confirmation_State appear and no invented fact exists. Stop for commit approval.
   - _Requirements: 6.9, 6.11, 7.4, 13.12_
