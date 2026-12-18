@@ -69,3 +69,29 @@ and never use `|` inside alt text.
 | concept-feed-03.svg | lookbook/ | 1000×1000 | Concept artwork: a muted blush almond nail with a single plum dot over a grid of small plum dots |
 | concept-feed-04.svg | lookbook/ | 1000×1000 | Concept artwork: a champagne almond nail with a curved row of pearls inside an ivory arch on muted blush |
 <!-- homepage-concept-artwork:end -->
+
+## Public pages image usage
+
+Which registered concept artwork each Feature Spec 03 Service and Lookbook record reuses
+(`lib/content/sources/services.ts`, `lib/content/sources/lookbook-items.ts`). No new image files are
+added by this spec. All referenced artwork is existing registered original concept artwork. It is
+never presented as genuine Nail Up photography or client work. The table below is checked by
+`tests/public-pages-assets.test.ts`: keep it in sync with the content sources, keep exactly six
+columns, and never use `|` inside a cell.
+
+<!-- public-pages-image-usage:start -->
+| Record | Published | Image path | Intrinsic dimensions | Alt text | Replacement note |
+| --- | --- | --- | --- | --- | --- |
+| Service svc-nail-extensions | yes | /images/hero/concept-hero-main.svg | 1200×1600 | Concept artwork: a stylised hand with four long almond nails in plum, chrome, espresso and blush, set against a blush arch | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+| Service svc-signature-sets | yes | /images/lookbook/concept-artistry-01.svg | 1000×1250 | Concept artwork: five almond nails fanned in an arc, each with a different design: French tip, chrome, aura, minimal line and dot, and plum with a champagne stripe | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+| Service svc-custom-nail-art | yes | /images/lookbook/concept-artistry-03.svg | 1200×1600 | Concept artwork: a tall coffin nail with sculpted cream flowers and chrome pearl accents on deep espresso | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+| Service svc-maintenance-refills | yes | /images/lookbook/concept-artistry-02.svg | 1000×1000 | Concept artwork: sweeping polish-stroke swatches in muted blush, dusty rose, plum and champagne, with a small espresso nail and a chrome swatch | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+| Service svc-removal-repairs | yes | /images/hero/concept-hero-accent.svg | 1000×1000 | Concept artwork: a fingertip with an oversized mirror-chrome almond nail on a champagne circle | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+| Service svc-signature-sets-draft | no | /images/lookbook/concept-feed-04.svg | 1000×1000 | Concept artwork: a champagne almond nail with a curved row of pearls inside an ivory arch on muted blush | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+| LookbookItem look-french-01 | yes | /images/lookbook/concept-feed-01.svg | 1000×1000 | Concept artwork: two almond nails with ivory French tips on dusty rose | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+| LookbookItem look-chrome-01 | yes | /images/lookbook/concept-feed-02.svg | 1000×1000 | Concept artwork: a mirror-chrome coffin nail inside fine chrome rings on deep espresso | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+| LookbookItem look-minimal-01 | yes | /images/lookbook/concept-feed-03.svg | 1000×1000 | Concept artwork: a muted blush almond nail with a single plum dot over a grid of small plum dots | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+| LookbookItem look-3d-art-01 | yes | /images/lookbook/concept-artistry-03.svg | 1200×1600 | Concept artwork: a tall coffin nail with sculpted cream flowers and chrome pearl accents on deep espresso | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+| LookbookItem look-bridal-01 | yes | /images/lookbook/concept-feed-04.svg | 1000×1000 | Concept artwork: a champagne almond nail with a curved row of pearls inside an ivory arch on muted blush | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+| LookbookItem look-chrome-02 | no | /images/hero/concept-hero-accent.svg | 1000×1000 | Concept artwork: a fingertip with an oversized mirror-chrome almond nail on a champagne circle | Temporary concept artwork reused from the homepage image registry. Replace only when genuine, appropriately licensed and approved Nail Up photography is available. |
+<!-- public-pages-image-usage:end -->
