@@ -10,6 +10,8 @@ No single massive spec for the whole app.
 2. **Project foundation & design system** — scaffold Next.js app, Tailwind, design tokens, base layout/nav/footer, env setup. _(next recommended spec)_
 3. **Homepage & global experience** — editorial homepage + global navigation/announcement bar/footer.
 4. **Public marketing pages** — Services, Lookbook, Love Notes, About, Contact, Privacy, Terms (static/placeholder-driven first).
+   - **Feature Spec 03** (`.kiro/specs/nail-up-public-pages/`: Services, Lookbook, Love Notes, About, Contact): Implementation complete; manual browser QA (Task 21) and final checkpoint (Task 23) pending. Privacy and Terms are still placeholders.
+   - Dependencies added through approval gates G1 to G3, pinned to exact versions: `zod` 4.6.7 (production dependency), `fast-check` 4.11.0 (dev dependency) and `@eslint-community/eslint-plugin-eslint-comments` 4.8.1 (dev dependency).
 5. **Supabase foundation** — database schema, migrations, RLS policies, storage buckets, client factories.
 6. **Services, Lookbook & testimonials integration** — wire pages to Supabase data.
 7. **Protected admin dashboard & CMS** — auth, overview, and management sections.

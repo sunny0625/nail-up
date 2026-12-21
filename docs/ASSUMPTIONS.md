@@ -78,6 +78,90 @@ removed with the content it labels, before launch. The full list is in the "Home
 The Instagram showcase heading "A Little Nail Inspiration" is approved copy, used until genuine
 Instagram content is available.
 
+### Public pages demonstration content (Feature Spec 03, nail-up-public-pages)
+
+The five public pages (`/services`, `/lookbook`, `/love-notes`, `/about`, `/contact`) read in-code
+temporary content through the Data_Access_Layer (`lib/content/*.ts`, backed by
+`lib/content/sources/*.ts`). Every record is **demonstration content**, visibly labelled, and none of
+it is confirmed business information.
+
+| Content | Source | What it is today |
+| --- | --- | --- |
+| Services | `lib/content/sources/services.ts` | Six demonstration listings, one or more per Service_Category (five published, one unpublished draft). Each published listing shows a "Demonstration" label. |
+| Lookbook | `lib/content/sources/lookbook-items.ts` | Six demonstration items using concept artwork (five published, one unpublished). French, Chrome, Minimal, 3D Art and Bridal have published items. Aura, Bold, Custom and Seasonal are empty for now and show the empty-category message. |
+| Love Notes | `lib/content/sources/testimonials.ts` | Four demonstration placeholders (three published, two of them featured). The attribution is exactly "Demonstration Client", each quote begins "Demonstration placeholder: ", and there is no client photograph or permission record. Each published placeholder shows a "Demonstration" label. No genuine testimonial exists. |
+| About | `lib/content/sources/artist-profile.ts` | One Artist_Profile record with every field absent. |
+
+**Unconfirmed facts stay absent (never invented).**
+
+- **Prices and durations:** omitted from every Service. The Services page shows the
+  Price_Enquiry_Message (a link to `/contact`) instead of a price, and "Awaiting business
+  confirmation" instead of a duration.
+- **Artist details:** name, biography, qualifications, awards, years of experience, philosophy,
+  studio experience and photograph are all absent. The About page shows "Awaiting business
+  confirmation" for each of the seven text fields, and shows no photograph. Specialties are derived
+  only from the categories of published Services.
+- **Street address and opening hours:** shown on no page. The Contact page shows the note "The
+  studio address and opening hours are awaiting business confirmation."
+- **When the business confirms a fact,** add it to the matching Content_Source record. Never use an
+  empty string or an empty list as a placeholder: the schemas reject them.
+
+**Price_Enquiry_Message wording (assumption for review).** The text "Contact Nail Up for pricing."
+(`PRICE_ENQUIRY_MESSAGE` in `lib/formatting/price.ts`) is not fixed by the requirements or the
+design. It contains no price, figure or currency symbol. Its link destination comes separately from
+`getRoute("/contact").path`.
+
+**Contact_Form is a demonstration group of controls, not an HTML form.** On 2026-11-30 the user
+chose Option 2: the Contact_Form on `/contact` has no `<form>` element, no submit control and no
+submit event. It is an accessible `role="group"` named by the "Message form (demonstration)"
+heading, with Name, Email and Message fields and two `type="button"` buttons, "Check message" and
+"Clear".
+
+- It validates in the browser only, with Zod. It sends, stores and logs nothing, and has no
+  honeypot or other anti-bot mechanism.
+- After a valid check it shows a notice that it is a demonstration and that no message was sent,
+  received or stored, pointing to WhatsApp and email.
+- Without JavaScript, the section shows a static explanation with the WhatsApp, email and privacy
+  links, and no controls.
+- It must never be described as collecting, submitting or protecting real enquiries
+  (Requirement 12.8). A real contact submission belongs to a later spec, which must revisit the form
+  element, spam protection and the CSP header below deliberately.
+
+**`/contact` CSP header (defence in depth).** `next.config.ts` sends `Content-Security-Policy:
+form-action 'none'` on exactly `/contact`. The user approved it as defence in depth outside the
+requirements. It is **not** the Contact_Form's safety mechanism, which is the absence of any form.
+
+- The configuration shape is tested (`tests/contact-csp-header-config.test.ts`), local delivery was
+  checked with `curl -I` against a local production build (task 17.16), and the Task 20 build
+  confirmed `/contact` stays statically rendered.
+- Browser enforcement (task 21.3(h)) has not been checked yet. `Vercel delivery not checked`.
+
+**Image reuse, no new photography.** Feature Spec 03 adds no image files. Services and Lookbook
+records reuse registered homepage concept artwork (see the "Public pages image usage" table in
+`docs/IMAGE_MANIFEST.md`). The alt text begins "Concept artwork:", and the artwork is never
+presented as genuine Nail Up photography or client work. Love Notes and About have no images today.
+The follow-up is the same as for the homepage concept artwork above.
+
+**Open items.**
+
+- **IME assumption:** Enter in the Name and Email fields is ignored during IME composition, using
+  `isComposing || keyCode === 229` (the MDN compatibility pattern). Safari's exact behaviour is
+  assumed. Only a real-IME check in a browser (task 21.3(d)) can confirm it, and that check is
+  pending.
+- **Manual browser QA (Task 21) is deferred, not completed or waived.** So far, a general visual
+  review by the user (2026-12-19) is recorded in `docs/PUBLIC_PAGES_QA.md`. Partial user-reported
+  Task 21.1 results (horizontal overflow, with the 1280, 1440 and 1920 px results unconfirmed; and
+  Lookbook columns up to 1024 px) were reported in conversation but are not yet recorded there. The rest of 21.1 and all of 21.2 to 21.4 are
+  pending. See the sequencing note under Task 22 in `.kiro/specs/nail-up-public-pages/tasks.md`.
+- **Contrast (Requirement 10.1):** no explicit measurement has been made. It is recorded as not
+  performed unless one is done.
+- **Known observations, recorded without changes:**
+  - K-L1: a Lightbox layout issue observed at 1280 px, deferred.
+  - K-C1: on `/contact` at 375 px, a visible gap before the full stop after the email link.
+  - K-C2: on `/contact` at 375 px, uneven line spacing caused by the 44 px inline link targets, which
+    stay as they are (Requirement 8.7).
+  - `Vercel delivery not checked`.
+
 ## Reference sites
 
 Studied for inspiration only (service presentation, photography, navigation, galleries, booking UX,

@@ -184,6 +184,23 @@ The `/` route renders eleven sections, in this order, inside the public layout: 
 
 `docs/ASSUMPTIONS.md` lists each temporary item, when it is replaced, and the follow-up for the concept artwork.
 
+### Public pages (Feature Spec 03)
+
+Feature Spec 03 (`.kiro/specs/nail-up-public-pages/`) adds these locations for the Services, Lookbook, Love Notes, About and Contact pages:
+
+| Location | Responsibility |
+| --- | --- |
+| `components/public-pages/` | Primitives shared by the five pages (`PageHeader`, `AwaitingConfirmation`, `DemonstrationLabel`, `AspectFrame`) and the `useHydrated` hook. |
+| `components/services/` | The Services page: category sections, service cards, and the price and duration displays. |
+| `components/lookbook/` | The Lookbook gallery Client Component, with its filter bar, thumbnails and Lightbox. |
+| `components/love-notes/` | The Love Notes page: testimonial quotes, the demonstration notice and the empty state. |
+| `components/about/` | The About page: artist fields and the Specialties section. |
+| `components/contact/` | The Contact page: contact channels and the demonstration Contact_Form. |
+| `lib/validation/` | Zod schemas for the content types and the Contact_Form. |
+| `lib/content/sources/` | In-code demonstration content, read only through the data-access functions in `lib/content/`. |
+| `lib/formatting/` | Price, duration and "Awaiting business confirmation" formatting. |
+| `types/content.ts` | Content types inferred from the Zod schemas (types only, no runtime code). |
+
 ---
 
 ## Spec-driven workflow
