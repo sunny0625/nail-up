@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+<rect width="1000" height="1000" fill="#fbf6ef"/>
+<g fill="#6b4a63" opacity=".45">
+<circle cx="100" cy="100" r="5"/>
+<circle cx="200" cy="100" r="5"/>
+<circle cx="300" cy="100" r="5"/>
+<circle cx="400" cy="100" r="5"/>
+<circle cx="500" cy="100" r="5"/>
+<circle cx="600" cy="100" r="5"/>
+<circle cx="700" cy="100" r="5"/>
+<circle cx="800" cy="100" r="5"/>
+<circle cx="900" cy="100" r="5"/>
+<circle cx="100" cy="200" r="5"/>
+<circle cx="200" cy="200" r="5"/>
+<circle cx="300" cy="200" r="5"/>
+<circle cx="400" cy="200" r="5"/>
+<circle cx="500" cy="200" r="5"/>
+<circle cx="600" cy="200" r="5"/>
+<circle cx="700" cy="200" r="5"/>
+<circle cx="800" cy="200" r="5"/>
+<circle cx="900" cy="200" r="5"/>
+<circle cx="100" cy="300" r="5"/>
+<circle cx="200" cy="300" r="5"/>
+<circle cx="300" cy="300" r="5"/>
+<circle cx="400" cy="300" r="5"/>
+<circle cx="500" cy="300" r="5"/>
+<circle cx="600" cy="300" r="5"/>
+<circle cx="700" cy="300" r="5"/>
+<circle cx="800" cy="300" r="5"/>
+<circle cx="900" cy="300" r="5"/>
+<circle cx="100" cy="400" r="5"/>
+<circle cx="200" cy="400" r="5"/>
+<circle cx="300" cy="400" r="5"/>
+<circle cx="400" cy="400" r="5"/>
+<circle cx="500" cy="400" r="5"/>
+<circle cx="600" cy="400" r="5"/>
+<circle cx="700" cy="400" r="5"/>
+<circle cx="800" cy="400" r="5"/>
+<circle cx="900" cy="400" r="5"/>
+<circle cx="100" cy="500" r="5"/>
+<circle cx="200" cy="500" r="5"/>
+<circle cx="300" cy="500" r="5"/>
+<circle cx="400" cy="500" r="5"/>
+<circle cx="500" cy="500" r="5"/>
+<circle cx="600" cy="500" r="5"/>
+<circle cx="700" cy="500" r="5"/>
+<circle cx="800" cy="500" r="5"/>
+<circle cx="900" cy="500" r="5"/>
+<circle cx="100" cy="600" r="5"/>
+<circle cx="200" cy="600" r="5"/>
+<circle cx="300" cy="600" r="5"/>
+<circle cx="400" cy="600" r="5"/>
+<circle cx="500" cy="600" r="5"/>
+<circle cx="600" cy="600" r="5"/>
+<circle cx="700" cy="600" r="5"/>
+<circle cx="800" cy="600" r="5"/>
+<circle cx="900" cy="600" r="5"/>
+<circle cx="100" cy="700" r="5"/>
+<circle cx="200" cy="700" r="5"/>
+<circle cx="300" cy="700" r="5"/>
+<circle cx="400" cy="700" r="5"/>
+<circle cx="500" cy="700" r="5"/>
+<circle cx="600" cy="700" r="5"/>
+<circle cx="700" cy="700" r="5"/>
+<circle cx="800" cy="700" r="5"/>
+<circle cx="900" cy="700" r="5"/>
+<circle cx="100" cy="800" r="5"/>
+<circle cx="200" cy="800" r="5"/>
+<circle cx="300" cy="800" r="5"/>
+<circle cx="400" cy="800" r="5"/>
+<circle cx="500" cy="800" r="5"/>
+<circle cx="600" cy="800" r="5"/>
+<circle cx="700" cy="800" r="5"/>
+<circle cx="800" cy="800" r="5"/>
+<circle cx="900" cy="800" r="5"/>
+<circle cx="100" cy="900" r="5"/>
+<circle cx="200" cy="900" r="5"/>
+<circle cx="300" cy="900" r="5"/>
+<circle cx="400" cy="900" r="5"/>
+<circle cx="500" cy="900" r="5"/>
+<circle cx="600" cy="900" r="5"/>
+<circle cx="700" cy="900" r="5"/>
+<circle cx="800" cy="900" r="5"/>
+<circle cx="900" cy="900" r="5"/>
+</g>
+<g transform="translate(540 360) rotate(-14) scale(1.9)">
+<path d="M-56 200C-56 110-42 10 0-50C42 10 56 110 56 200C56 228-56 228-56 200Z" fill="#e8d2d1"/>
+<path d="M-56 200C-56 110-42 10 0-50C42 10 56 110 56 200C56 228-56 228-56 200Z" fill="none" stroke="#2c211c" stroke-width="1.2" stroke-opacity=".25"/>
+<path d="M-26 170C-28 110-18 50-4 8" fill="none" stroke="#f7f1e8" stroke-width="5" stroke-linecap="round" stroke-opacity=".8"/>
+<circle cx="4" cy="118" r="15" fill="#6b4a63"/>
+</g>
+</svg>

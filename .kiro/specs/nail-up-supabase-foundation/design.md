@@ -1,0 +1,1106 @@
+# Design Document
+
+## Overview
+
+This is the technical design for **Feature Spec 04, "nail-up-supabase-foundation"**. It adds the backend foundation beneath the existing Nail Up site: a PostgreSQL schema managed by migrations, deny-by-default Row Level Security, two Storage buckets with explicit policies, cookie-based Supabase clients that use only the Publishable Key, administrator authorization, a typed repository layer, generated types, and a security test suite.
+
+It does not change any public page. The Spec 03 Data_Access_Layer (`lib/content/*.ts`) keeps its signatures and its in-code Content_Sources. A later spec swaps the sources for repository reads (roadmap item 6).
+
+**Development workflow (user decision, OD-21).** The Supabase Dashboard and the user's personal Supabase account stay on the user's Mac. Development happens on Windows in Kiro IDE. There is no Docker and no local Supabase stack. The one Supabase project this spec may ever touch is **nail-up-dev** (Canada Central, ca-central-1), called Dev_Database. No production project is defined and no production operation is authorized. Every Remote_Operation needs the user's own explicit approval for that one operation, given in the conversation, and Kiro executes the approved operation from Windows. The user verifies the result visually in the Dashboard on the Mac. Kiro never executes a remote operation because a Database_URL happens to be available. A remote reset is never used.
+
+**No secret key on Windows (user decision, OD-23, rejected).** The foundation neither reads nor uses a Supabase secret or service-role key. It provides no privileged client, no guest write path and no upload endpoint. Account provisioning, including the first Administrator, is a manual Dashboard task on the Mac. Any future feature that truly needs a privileged server operation must bring its own reviewed security design and approval gate.
+
+**Status of the security design.** This document describes a design, not a verified system. It is not production-secure until the Security_Test_Suite passes against Dev_Database, the user completes the final security review, and the limits of Dev_Database testing are stated (Requirement 21.18). Open decisions are listed under "Open decisions". Where a decision is open, the design states a recommendation and the task plan blocks dependent work until the user approves it.
+
+**What is verified and what is not.** Supabase CLI behaviour in this document comes from the official CLI reference (v3) read on 2026-12-21 through Kiro's fetch tool. It has not been checked against the installed CLI, because nothing is installed. Every statement about a command is tagged **documented** (the reference says it) or **unverified** (the reference is silent or the behaviour is inferred). The tasks verify against the installed CLI's built-in help before any command is relied on (Requirement 23.6).
+
+### Key decisions
+
+| # | Decision | Reason | Open decision |
+|---|---|---|---|
+| K1 | Authorization is a table lookup (`admin_users`) inside `private.is_admin()`, never a JWT claim the user can edit. | Revocation takes effect on the next request. Supabase documents that `user_metadata` is user-editable and that JWT claims go stale until refresh. | OD-01 |
+| K2 | The database is the authority. RLS and grants deny by default. The proxy, hidden controls and route guards are convenience only. | The user's security rule, and Next.js documents Proxy as unsuitable for full authorization. | none |
+| K3 | There are no customer accounts and no guest write path in this spec. No table accepts a write from `anon`, and there is no privileged client. | The user rejected the secret key on Windows (OD-23). A guest write path needs its own reviewed design. | OD-08, OD-22, OD-23 |
+| K4 | `lib/content/*.ts` stays the only page-facing data layer. New code sits beneath it in `lib/db/` and `lib/supabase/`. | Avoids a second competing architecture and keeps Spec 03's Supabase-replacement contract. | none |
+| K5 | Public reads use a cookie-less Public_Client. | Reading cookies makes a route dynamic. The public pages are static today and must stay so. | none |
+| K6 | Pending artwork never changes bucket or visibility. Publication copies a new object into `public-media`. | "Never public merely because it was uploaded" must hold even after approval. | OD-13, OD-19 |
+| K7 | Repositories take a client parameter and return a `Result`. They never import a client factory. | Testable without module mocks. | none |
+| K8 | Status machines live in a SQL table read by triggers. A TypeScript mirror is checked against it in tests. | One source of truth in the database, with drift caught by a test. | OD-09, OD-13 |
+| K9 | Use the Supabase Publishable Key. The user intends to use it. The variable names were approved at G1 (Task 3, OD-05); the corresponding `.env.example` and `tech.md` edits are scheduled for Task 12.1. | Supabase documents the legacy `anon` and `service_role` keys as deprecated in early 2027. | OD-05 |
+| K10 | Database tests run in rolled-back transactions through `pg`, using `SET LOCAL ROLE` and simulated JWT claims. | No secret key, no Auth users, no Storage objects and no leftover rows are needed. | OD-24, OD-25 |
+
+## Architecture
+
+### Layering
+
+```mermaid
+flowchart TD
+  subgraph Browser
+    PP[Public pages: Server Components output]
+    CC[Client Components: no Supabase imports]
+  end
+  subgraph Next.js server
+    PAGES["app/(public) pages"]
+    DAL["lib/content/*.ts: Public_Page_DAL (unchanged)"]
+    SRC["lib/content/sources/*: in-code content (unchanged today)"]
+    SVC["lib/services/*: business logic (future specs)"]
+    REPO["lib/db/*: Repositories + mappers + Result"]
+    AUTH["lib/auth/require-admin.ts"]
+    FAC["lib/supabase/*: Public and Server client factories"]
+    PROXY["proxy.ts: session refresh on /admin and /auth only"]
+  end
+  subgraph Supabase
+    API[Data API / PostgREST]
+    AUTHSVC[Supabase Auth]
+    DB[(PostgreSQL + RLS)]
+    STO[Storage + policies]
+  end
+  PAGES --> DAL
+  DAL --> SRC
+  DAL -. future spec .-> REPO
+  SVC --> REPO
+  SVC --> AUTH
+  AUTH --> FAC
+  REPO --> FAC
+  FAC --> API
+  FAC --> AUTHSVC
+  API --> DB
+  FAC --> STO
+  STO --> DB
+  PROXY --> AUTHSVC
+  PP --> PAGES
+```
+
+Dependency rule: arrows point downward only. `lib/content` may later import `lib/db`; `lib/db` never imports `lib/content`, React or `next/*` UI modules. Client Components import nothing from `lib/db`, `lib/supabase` or `lib/auth`.
+
+### Request flows
+
+**Public read (future, after roadmap item 6).** Page → `getServices()` → `listPublishedServices(createPublicClient())` → PostgREST as `anon` → RLS returns published rows → each row parsed by Zod → mapped to the Spec 03 `Service` type. No cookie is read, so the page stays static.
+
+**Admin read or write (future admin spec).** Server Action → `requireAdmin()` → `createServerClient()` (cookie session, role `authenticated`) → repository call → RLS evaluates `private.is_admin()`. A non-admin session gets an empty result or a permission error from the database even if `requireAdmin()` were skipped.
+
+**Public submission (deferred, not designed here).** A guest appointment request, an artwork upload and a contact message all need a write path that the foundation does not provide. See "Deferred capabilities and known gaps".
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant P as proxy.ts
+  participant A as Server Action
+  participant R as requireAdmin
+  participant S as Supabase Auth
+  participant D as Database (RLS)
+  B->>P: request /admin/...
+  P->>S: getClaims() refreshes cookies
+  P-->>B: response with refreshed cookies
+  B->>A: invoke action
+  A->>R: requireAdmin()
+  R->>S: getClaims() verifies token signature
+  R->>D: select own row in admin_users
+  alt no session
+    R-->>A: unauthenticated
+  else session, not in registry
+    R-->>A: forbidden
+  else admin
+    R-->>A: AdminContext(userId)
+    A->>D: repository call as the user
+    D-->>A: rows allowed by RLS
+  end
+```
+
+### Server and client boundary rules
+
+1. `lib/db/**`, `lib/auth/**` and `lib/services/**` import `server-only`. `lib/supabase/server.ts` also imports it (D10.1-B).
+2. No file with `"use client"`, and no module reachable from one, imports any of those paths or any `lib/supabase` module other than a Browser_Client factory if a Consumer_Spec adds one. A test enforces this.
+3. Application runtime code reads only `NEXT_PUBLIC_SUPABASE_URL` and the Publishable_Key variable. It reads no secret, no service-role key and no Database_URL. A source-scan test enforces this (Requirements 17.2, 17.11, 17.13).
+4. `NEXT_PUBLIC_*` variables are referenced by their literal names, as Next.js inlines only literal references. They are read lazily inside functions, never at module scope.
+5. No privileged client exists. A module that needs one belongs to a Consumer_Spec that has passed its own security review.
+6. Server Actions and Route Handlers authenticate (`requireAdmin`) and validate with Zod before calling a repository.
+
+## Components and Interfaces
+
+### Repository layout
+
+```
+supabase/
+  migrations/                 # timestamped, hand-written SQL, one concern per file
+  config.toml                 # only if the CLI scaffold is wanted; the only supported configuration file (Requirement 2.22); holds no secret and is not required
+lib/
+  supabase/
+    env.ts                    # Zod parse of the two public variables, lazy
+    public.ts                 # createPublicClient()  (publishable key, no cookies)
+    server.ts                 # createServerClient()  (publishable key + cookies)
+    client.ts                 # createBrowserClient() (only if a Consumer_Spec needs it)
+    proxy.ts                  # updateSession(request) used by proxy.ts
+  auth/
+    require-admin.ts          # requireAdmin(): Result<AdminContext>
+  db/
+    result.ts                 # Result<T>, ok(), fail(), AppError, AppErrorCode
+    errors.ts                 # mapSupabaseError(): AppError
+    services.ts  lookbook-items.ts  testimonials.ts  settings.ts
+    appointments.ts  availability.ts  blocked-dates.ts
+    artwork-submissions.ts  contact-messages.ts  admin-users.ts
+    storage.ts                # signed view URL, object removal
+    mappers/                  # row <-> Spec 03 domain types
+  services/
+    status-transitions.ts     # TS mirror of the SQL transition table
+    upload-validator.ts       # validateUpload(), buildObjectPath()
+  validation/
+    db-rows.ts                # Zod row schemas (one per table)
+    settings-registry.ts      # known setting keys, value schemas, visibility
+  config/
+    uploads.ts                # Upload_Size_Limit, Allowed_Image_Types, signed URL TTL
+proxy.ts                      # Session_Proxy (project root, beside app/)
+types/database.types.ts       # generated; never edited by hand (a temporary placeholder from task 10.1 until task 28.1, D10.1-A)
+tests/                        # existing; new Tier 1 unit tests added here
+tests/fixtures/
+  approved-project-allowlist.ts   # nail-up-dev project ref and host patterns; no secret
+tests/supabase/               # Security_Test_Suite (*.supabase.spec.ts), remote; never in npm test; Kiro runs each run only after its own Operation_Approval
+tests/supabase/support/       # TLS and allowlist guards, pg transaction helper
+vitest.supabase.config.ts     # separate config, node environment
+docs/SUPABASE.md              # operating guide (env, first admin, migrations, recovery)
+```
+
+There is no `lib/supabase/admin.ts` and no `lib/supabase/env.server.ts`, because the foundation reads no server-only secret. The existing `lib/config`, `lib/validation`, `lib/services` (named in `tech.md`) and `types/` locations are reused. `lib/db/` and `lib/supabase/` are new directories with documented responsibilities.
+
+### Client factories
+
+```ts
+// lib/supabase/public.ts: publishable key, no cookies, no session
+export function createPublicClient(): SupabaseClient<Database>;
+
+// lib/supabase/server.ts: per-request, cookie-bound, role = anon or authenticated
+export async function createServerClient(): Promise<SupabaseClient<Database>>;
+```
+
+Each factory builds a new client on every call. Supabase documents that a server client must be created per request because it needs that request's cookies, and the guide warns not to hold one in a module-level variable. Both are typed with the generated `Database` type.
+
+### Session proxy
+
+`proxy.ts` calls `updateSession(request)` from `lib/supabase/proxy.ts`, which follows the current official pattern: build a server client over request cookies, call `supabase.auth.getClaims()` straight after creating it, and return the response object whose `setAll` last wrote cookies and cache headers.
+
+```ts
+export const config = { matcher: ["/admin/:path*", "/auth/:path*"] };
+```
+
+- The matcher excludes every public path, so public pages, the `/contact` CSP header and static rendering are untouched (Requirement 18.2, 18.5).
+- The proxy refreshes sessions only. It does not redirect to a login page in this spec, because `/admin/login` does not exist yet.
+- Next.js 16 renamed Middleware to Proxy and documents that Proxy should not be a full authorization solution. The proxy file carries no authorization decision (Requirement 18.4).
+
+### `requireAdmin`
+
+```ts
+export type AdminContext = { userId: string; email: string | undefined };
+export async function requireAdmin(): Promise<Result<AdminContext>>;
+```
+
+1. Create the Server_Client.
+2. Call `supabase.auth.getClaims()`. An error or no claims returns `unauthenticated`. `getSession()` is never used for this decision, because it does not revalidate the cookie.
+3. Select the caller's own row from `admin_users` through the Server_Client. The registry policy lets a signed-in user read only their own row. No row returns `forbidden`.
+4. Return `AdminContext`.
+
+The same denial is enforced independently by RLS, so a missing call cannot expose data.
+
+### Repositories
+
+```ts
+export async function listPublishedServices(
+  client: SupabaseClient<Database>,
+): Promise<Result<readonly ServiceRow[]>>;
+export async function listAllServices(client): Promise<Result<readonly ServiceRow[]>>;     // admin session
+export async function createService(client, input): Promise<Result<ServiceRow>>;            // admin session
+export async function updateService(client, id, patch): Promise<Result<ServiceRow>>;       // admin session
+```
+
+- The foundation ships only the functions each table's near-term consumers need. No function creates a guest submission.
+- Explicit column lists replace `select('*')`, because `anon` has column-level grants on `settings`.
+- Public reads add `.eq('published', true)` in addition to RLS.
+- A write uses `.select().single()` or a returned count. RLS rejects an update or delete by returning zero rows with no error. A zero-row result becomes `not_found`, or `forbidden` when the caller is not an Administrator, and never `ok` (Requirement 14.7).
+- Each returned row is parsed with the table's Zod row schema. A parse failure becomes `database` with a safe message.
+
+### Result and error model
+
+```ts
+export type AppErrorCode =
+  | "validation" | "unauthenticated" | "forbidden" | "not_found"
+  | "conflict" | "storage" | "database" | "config";
+export type AppError = { code: AppErrorCode; message: string; fieldErrors?: Record<string, string[]> };
+export type Result<T> = { ok: true; data: T } | { ok: false; error: AppError };
+```
+
+| Source | Condition | `code` |
+|---|---|---|
+| Postgres `23514` | check violation | `validation` |
+| Postgres `23502`, `22001`, `22P02` | not null, too long, bad text representation | `validation` |
+| Postgres `23505` | unique violation | `conflict` |
+| Postgres `23503` | foreign key violation | `conflict` |
+| Postgres `42501` | insufficient privilege | `forbidden` |
+| Trigger exception with the `nailup:invalid_transition` marker | forbidden status change | `conflict` |
+| PostgREST `PGRST116` | no row for `.single()` | `not_found` |
+| HTTP 401 or an expired or invalid JWT | no valid session | `unauthenticated` |
+| Storage client error | upload or sign failure | `storage` |
+| Zod failure on input | invalid input | `validation` |
+| Missing or malformed environment variable | configuration | `config` |
+| Anything else | unknown | `database` |
+
+`message` is always a fixed, user-safe sentence chosen by `code`. Raw Postgres text is never copied into it. `lib/content/*.ts` keeps Spec 03's behaviour of throwing on invalid content. Repositories return Results. The integration spec decides how a failed Result inside `getServices()` becomes the existing thrown error.
+
+## Data Models
+
+All tables are in `public`, have RLS enabled, and are created by hand-written migrations. The `private` schema holds helper objects that the Data API does not expose. SQL below is the design, not a migration. Limits and status names tagged **(proposed)** are not user-confirmed business decisions.
+
+### Entity relationships
+
+```mermaid
+erDiagram
+  auth_users ||--o| admin_users : "is administrator"
+  services ||--o{ appointments : "booked as (restrict)"
+  auth_users ||--o{ artwork_submissions : "reviewed_by (set null)"
+  auth_users ||--o{ settings : "updated_by (set null)"
+  services { uuid id PK  text slug UK  boolean published }
+  lookbook_items { uuid id PK  text category  boolean published }
+  testimonials { uuid id PK  text authenticity  boolean published }
+  appointments { uuid id PK  uuid service_id FK  text status }
+  artwork_submissions { uuid id PK  text image_path UK  text status }
+  contact_messages { uuid id PK  text status }
+  availability { uuid id PK  smallint day_of_week }
+  blocked_dates { uuid id PK  date starts_on  date ends_on }
+  settings { text key PK  boolean is_public }
+  admin_users { uuid user_id PK }
+```
+
+`appointments` has no link to `artwork_submissions`, `lookbook_items` or any customer account.
+
+### Shared conventions
+
+- `id uuid primary key default gen_random_uuid()`, except `settings.key` (text) and `admin_users.user_id` (uuid from `auth.users`).
+- `created_at timestamptz not null default now()`; `updated_at timestamptz not null default now()` kept current by trigger `private.set_updated_at()`.
+- Status and category columns are `text` with a named `check`, not Postgres enums.
+- Required free text has `check (length(btrim(col)) > 0)`; public-input text has a maximum length **(proposed bounds, except those mirrored from the Spec 03 ContactFormSchema)**.
+- Every foreign key has an explicit `on delete` and a covering index.
+- All `private` functions use `set search_path = ''` and schema-qualified names.
+- Every migration that creates a table enables RLS, runs `revoke all ... from anon, authenticated`, and adds the explicit grants and policies from the matrix. Supabase documents that new tables in `public` on existing projects receive default grants for `anon`, `authenticated` and `service_role`, so the explicit `revoke` is required.
+
+### `admin_users`
+
+| Column | Type | Constraint |
+|---|---|---|
+| `user_id` | uuid | PK, references `auth.users(id)` on delete cascade |
+| `created_at` | timestamptz | not null, default now() |
+| `created_by` | uuid | nullable, references `auth.users(id)` on delete set null |
+
+```sql
+create schema if not exists private;
+revoke all on schema private from public;
+grant usage on schema private to authenticated;   -- policies run as the invoking role
+
+create or replace function private.is_admin() returns boolean
+language sql stable security definer set search_path = ''
+as $$ select exists (select 1 from public.admin_users where user_id = (select auth.uid())) $$;
+revoke all on function private.is_admin() from public, anon;
+grant execute on function private.is_admin() to authenticated;
+```
+
+**Why `usage` is required.** A policy expression runs with the privileges of the invoking role. For `authenticated` to evaluate `(select private.is_admin())`, that role needs `usage` on schema `private` and `execute` on the function. `anon` gets neither, and no policy that applies to `anon` calls the function, because every admin policy is `to authenticated`. Postgres applies only the policies that name the current role. Requirement 11.11 requires a test of exactly this, under simulated `anon` and `authenticated` roles. How the grants and policies interact on the real project is **unverified** until that test passes. `private.status_transitions` and the trigger functions are not granted to API roles.
+
+OD-03 requires TOTP MFA for administrators (G1, task 3). How `aal2` is enforced is not decided. One option adds `(select auth.jwt()->>'aal') = 'aal2'` inside this function; whether `auth.jwt()` inside a `security definer` function observes the caller's `aal` claim is **unverified**. The other option, the documented pattern, is a restrictive `aal2` policy per table; it is the preferred approach to investigate first, is not an approved implementation, and may change migrations 2 to 9 and the RLS matrix. The function above stays as shown until the user records an enforcement decision backed by evidence.
+
+### `services`
+
+| Column | Type | Constraint |
+|---|---|---|
+| `slug` | text | not null, unique, format `^[a-z0-9][a-z0-9-]{0,63}$` **(proposed)** |
+| `title`, `description` | text | not null, non-blank, length bounds **(proposed)** |
+| `category` | text | not null, check in the five Spec 03 `ServiceCategory` values |
+| `price_cents` | integer | null allowed, `>= 0` |
+| `duration_minutes` | integer | null allowed, `> 0` |
+| `authenticity` | text | not null, in (`demonstration`, `confirmed`) |
+| `published` | boolean | not null default false |
+| `published_at` | timestamptz | set by trigger when `published` becomes true |
+| `display_order` | integer | not null default 0 |
+| `image_path`, `image_alt` | text | null allowed in draft |
+| `image_width`, `image_height` | integer | null allowed in draft, `> 0`, null together or present together (OD-07e); the mapper rejects zero, negative, `-0`, fractional, NaN, infinite and out-of-range values and never rounds or rewrites |
+
+Publication check: `published = false or (image_path is not null and image_width is not null and image_height is not null and length(btrim(image_alt)) > 0)`, mirroring the Spec 03 rule that a record image is a content image with alternative text.
+
+`image_path` is an object key in `public-media`. The existing in-code records that point at static `/images/...` concept artwork are not migrated. They stay in code until the integration spec decides how to handle them. `appointments.service_id` is `on delete restrict`, so a service with appointments cannot be deleted; retiring a service means setting `published = false`.
+
+### `lookbook_items`
+
+Same image, publication, `display_order`, `authenticity` (`demonstration`, `confirmed`) and `published_at` columns as `services`, plus `category` (nine Spec 03 values), `alt` (non-blank text, independent of `image_alt` as in the Spec 03 schema) and optional `caption`. There is no foreign key to `artwork_submissions`, so no internal submission identifier is readable by the public.
+
+### `testimonials`
+
+| Column | Type | Constraint |
+|---|---|---|
+| `quote`, `attribution` | text | not null, non-blank |
+| `authenticity` | text | in (`demonstration`, `genuine`) |
+| `featured`, `published` | boolean | not null default false |
+| `published_at` | timestamptz | set by trigger |
+| `client_photo_path`, `client_photo_alt`, `client_photo_width`, `client_photo_height` | text, text, integer, integer | all null or all present; width and height `> 0` (OD-07e) |
+| `permission_record_id` | text | null, or matches `^[A-Za-z0-9._-]{1,64}$` |
+| `covers_text`, `covers_photograph` | boolean | not null default false |
+
+Checks mirror the Spec 03 `TestimonialSchema`:
+
+- Demonstration: `authenticity <> 'demonstration' or (attribution = 'Demonstration Client' and client_photo_path is null)`.
+- Genuine, whatever its `published` value (OD-07b and OD-07c): `authenticity <> 'genuine' or (permission_record_id is not null and covers_text)`.
+- Genuine photograph, whatever its `published` value (OD-07b and OD-07c): `not (authenticity = 'genuine' and client_photo_path is not null) or covers_photograph`.
+
+`permission_record_id` is an opaque reference to a consent record kept outside the system, and it is readable on published rows (risk R9). Only an Administrator can write, and there is no public testimonial submission, so publication always follows an explicit Administrator action. There is no separate review state (OD-07a). The `permission_record_id` format `^[A-Za-z0-9._-]{1,64}$` is retained (OD-07d): the mapper returns a `validation` error for a Spec 03-valid identifier outside this format and never rewrites it. The existing Spec 03 validation is unchanged.
+
+### `appointments`
+
+| Column | Type | Constraint |
+|---|---|---|
+| `service_id` | uuid | not null, FK `services(id)` on delete restrict, indexed |
+| `client_name` | text | not null, 1 to 100 after trimming **(proposed)** |
+| `client_email` | text | not null, 3 to 254, contains `@` **(proposed)** |
+| `client_phone` | text | null, length 7 to 20, digits and `+ - ( ) space` **(proposed)** |
+| `client_notes` | text | null, up to 1,000 **(proposed)** |
+| `starts_at`, `ends_at` | timestamptz | not null, `ends_at > starts_at` |
+| `status` | text | not null default `pending`, in (`pending`, `confirmed`, `completed`, `cancelled`, `no_show`) |
+| `confirmed_at` | timestamptz | set by trigger |
+| `admin_notes` | text | null, private, up to 2,000 **(proposed)** |
+
+Indexes: `(starts_at)`, `(status, starts_at)`, `(service_id)`.
+
+`ASSUMPTIONS.md` fixes the five statuses and that a booking is never auto-confirmed. It does not fix the transitions. These transitions were decided at G2 (Task 4, OD-09):
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending
+  pending --> confirmed
+  pending --> cancelled
+  confirmed --> completed
+  confirmed --> cancelled
+  confirmed --> no_show
+  completed --> [*]
+  cancelled --> [*]
+  no_show --> [*]
+```
+
+An insert trigger rejects any row whose status is not `pending`, except when the writer is an Administrator. A before-update trigger reads `private.status_transitions` and raises `nailup:invalid_transition` for any status change not listed, and rejects `confirmed` unless `private.is_admin()` is true. Confirmation therefore always runs as the signed-in Administrator.
+
+Same-status updates and terminal rows (OD-09): an update that leaves `status` unchanged is not a transition, has no row in `private.status_transitions`, is not rejected because the (status, status) pair is absent, and `canTransition("appointment", s, s)` stays false. Terminal statuses are final, but a terminal row stays editable apart from `status`, including `admin_notes`. No time-based restriction applies to `completed` or `no_show`.
+
+Retention and deletion (OD-17A, decided at G2 (Task 4): Option 1): no `delete` privilege and no delete policy on `appointments` for any role, including Administrators. Administrator `select`, `insert` and `update` and all validation and transition rules are unchanged. No retention period, automatic cleanup, scheduled deletion, database job, soft-delete column, anonymisation, deletion-history mechanism or application deletion function exists. Before any appointment-creation, booking or appointment-administration feature ships, its separately reviewed and approved Consumer_Spec must define the retention policy and periods, who may delete records and under what conditions, the deletion mechanism and behaviour, any operational-history or audit treatment, privacy-copy changes, and security and authorization controls. This does not authorize a guest booking path or any other deferred capability.
+
+Overlap (OD-10, decided at G2 (Task 4): deferred to the future booking feature): this foundation adds no appointment overlap constraint, no `btree_gist` extension and no related trigger, and it does not prevent overlapping `appointments` rows. It does not assume that Nail Up has exactly one artist or one chair, and it does not decide which statuses (`pending`, `confirmed`, `completed`) occupy a slot. **Mandatory future requirement:** before any appointment-creation or booking feature ships, it must provide database-enforced, concurrency-safe conflict prevention. An application-level pre-check may supplement the database enforcement but cannot replace it. The booking design must first establish the unresolved inputs: artist or resource capacity, slot-holding statuses, pending-hold expiry, interval semantics and any applicable buffers, and only then choose the database constraint. The booking spec also owns slot length and hours.
+
+Client data: the appointment stores the client's name, email and phone directly. There is no `customers` table and no auth link (OD-08). In this spec only an Administrator can create an appointment, because no guest write path exists.
+
+### `availability` and `blocked_dates`
+
+`availability`: `day_of_week smallint check (between 0 and 6)` (0 is Sunday), `start_time time`, `end_time time` with `end_time > start_time`, `is_active boolean default true`, unique `(day_of_week, start_time, end_time)`. Times are local to `America/Toronto`.
+
+`blocked_dates`: `starts_on date`, `ends_on date` (inclusive) with `ends_on >= starts_on`, optional private `reason`.
+
+Relationship to appointments: availability defines when the studio may take bookings, blocked dates remove dates from it, and an appointment is a booking inside what remains. The database does not enforce that an appointment lies inside availability or outside blocked dates. That rule needs buffers, hold rules and hours that are unknown, so the booking spec owns it. No rows are inserted by a migration. Public read of these tables is denied: administrator-only access is the approved decision (OD-12, decided at G2 (Task 4), Option 1). This foundation adds no public SELECT policy, view or function for availability. Any future public availability interface requires a separate booking-feature design and privacy review.
+
+### `artwork_submissions`
+
+| Column | Type | Constraint |
+|---|---|---|
+| `client_name` | text | not null, 1 to 100 after trimming **(proposed)** |
+| `image_path` | text | not null, unique, in the Artwork_Bucket |
+| `image_mime_type` | text | in (`image/jpeg`, `image/png`, `image/webp`) |
+| `image_size_bytes` | integer | `> 0` and `<= 8388608` (8,388,608 bytes, decided at G3, OD-14(a)) |
+| `status` | text | not null default `pending`, in (`pending`, `approved`, `rejected`) (decided at G2, OD-13) |
+| `reviewed_by` | uuid | null, FK `auth.users(id)` on delete set null |
+| `reviewed_at` | timestamptz | null |
+
+The columns match the `ASSUMPTIONS.md` decision that a submission holds two content fields only, the client name and the image. The original file name is never stored.
+
+Status (OD-13, decided at G2 (Task 4), Option B2): exactly three statuses, `pending` (awaiting Administrator review), `approved` (approved by an Administrator for potential use) and `rejected`, and exactly four permitted transitions: `pending` to `approved`, `pending` to `rejected`, `approved` to `pending` and `rejected` to `pending`. A direct change between `approved` and `rejected`, and any other unlisted change, is rejected. An update that leaves the status unchanged (the three same-status pairs `pending` to `pending`, `approved` to `approved` and `rejected` to `rejected`) is accepted as a no-op: it is not a transition, it has no row in `private.status_transitions`, and it leaves `reviewed_by` and `reviewed_at` unchanged. Only an Administrator can change the status. A before-update trigger enforces the transitions and, on an actual permitted transition only, stamps `reviewed_by` from `auth.uid()` and `reviewed_at` from `now()`, ignoring client-supplied values for them. These two columns describe the latest review action only: reopening a submission to `pending` and reviewing it again overwrites the previous reviewer and timestamp. No review-history table, event log or other audit mechanism is introduced. Column-level `update` is granted only on `status`, `reviewed_by` and `reviewed_at`.
+
+Publication is not a status. `approved` means "the studio has reviewed this and may use it". Publishing is a separate Administrator action that creates a `lookbook_items` row and copies the image into `public-media` as a separate object, leaving the original in `artwork-pending` (K6, OD-19(d), decided at G3). Under the OD-19(d) approved-status clarification, only a submission whose status is `approved` may be explicitly published. This is a documented workflow rule for a future publication workflow that this foundation neither implements nor enforces, and it does not check a submission's status. The `approved` status is a prerequisite for the publication action, not a continuing condition of visibility. Approval does not change any object. Review status never controls public visibility: approving a submission does not publish it or create a `lookbook_items` row, and rejecting it or reopening it to `pending` does not automatically unpublish or delete an existing public `lookbook_items` row or `public-media` object. Withdrawing published artwork is a separate Administrator action: unpublish the `lookbook_items` row (`published` false) and leave the removal of its public Storage object to a future Consumer_Spec: whether and when a `public-media` object is removed after unpublishing or withdrawal is unresolved (OD-17C). There is still no foreign key from `lookbook_items` to `artwork_submissions`. No row can be created by a guest in this spec.
+
+Retention and deletion of rows (OD-17B, decided at G2 (Task 4): Option 1): no `delete` privilege and no delete policy on `artwork_submissions` for any role, including Administrators. The Administrator `select` and the column-restricted `update` stay as specified. No retention period, automatic cleanup, scheduled deletion, database job, soft-delete column, anonymisation, deletion-history mechanism or application deletion function exists. Deleting a row does not delete its Storage object, and deleting an object does not delete its row (see "Storage design"). Before any submission or upload feature ships, its separately reviewed and approved Consumer_Spec must define the retention policy and periods, who may delete submission records and under what conditions, the relationship between row deletion and object deletion, the deletion sequence, consistency guarantees and failure handling, any review-history or audit treatment, privacy-copy changes, and security and authorization controls. OD-13 statuses, transitions and metadata, and the separation of review status from publication, are unchanged. This does not authorize an upload or submission feature.
+
+### `contact_messages`
+
+`name`, `email`, `message` with the Spec 03 `ContactFormSchema` bounds as checks (name 1 to 100, message 10 to 2,000 after trimming, email at most 254). `status` in exactly (`new`, `read`, `archived`), confirmed at G2 (OD-16), default `new`. No IP address or user agent is stored.
+
+No grant to `anon`, and only the administrator policy for `authenticated`. No code path writes to the table in this spec. OD-16 (decided at G2, Option A, permit-only): the table is retained as foundation infrastructure, access stays administrator-only, and `anon` has no privilege. The table's existence does not authorize or implement collection or submission, and it does not commit the business to collecting messages. Any future collection needs a separately reviewed and approved Consumer_Spec covering its submission mechanism, security design, privacy implications, and abuse protection and rate limiting. The table is not replaced by an email-only design, and no email sender is introduced.
+
+Retention and deletion (OD-17, decided at G2 (Task 4): R1): no `delete` privilege and no delete policy on `contact_messages` for any role, including Administrators, and the Administrator `select` and column-restricted `update` on `status` are preserved. No retention period, automatic cleanup, scheduled deletion, database job, soft-delete column (`deleted_at`, `archived_at` or similar), anonymisation, deletion-history mechanism or application deletion function exists, and the OD-16 schema is unchanged. Before any feature collects contact messages, its separately reviewed and approved Consumer_Spec must define the retention policy, who can delete messages and under what conditions, the deletion mechanism and behaviour, any necessary privacy-copy changes, and the relevant security and authorization controls. This does not authorize collection or submission. The Contact_Form on `/contact` and `/privacy` stay unchanged.
+
+### `settings`
+
+| Column | Type | Constraint |
+|---|---|---|
+| `key` | text | PK, `^[a-z][a-z0-9_.]{0,63}$` **(proposed)** |
+| `value` | jsonb | not null |
+| `is_public` | boolean | not null default false |
+| `description` | text | null, private |
+| `updated_at`, `updated_by` | timestamptz, uuid | `updated_by` FK `auth.users` on delete set null |
+
+No row is inserted by a migration. A Zod registry in `lib/validation/settings-registry.ts` lists each known key with its value schema and intended visibility, and a repository write rejects an unknown key or a visibility mismatch. `is_public` defaults to false and only an Administrator can set it. Settings never hold secrets. **OD-15 (recorded at G2, Task 4): Option A.** All settings are private by default and no key is designated public in this foundation. The registry starts empty, with no placeholder or speculative entry, and a future Consumer_Spec registers each public key with its value schema and intended visibility. An Administrator controls `is_public` and keeps exclusive authority to create, modify and delete settings. Existing business facts stay in Business_Config and are not moved into `settings`, and no unconfirmed business information is seeded.
+
+### Private helpers
+
+`private.set_updated_at()`, `private.status_transitions(machine text, from_status text, to_status text, primary key (machine, from_status, to_status))`, the transition triggers, `private.stamp_published_at()`, and `private.is_admin()`.
+
+## RLS and grant policy matrix
+
+Actors: **anon** (Publishable_Key, no user), **auth** (signed in, not in the registry), **admin** (signed in, in the registry). `service_role` bypasses RLS by design and is **not used by this spec**. S = select, I = insert, U = update, D = delete.
+
+| Table | anon | auth (non-admin) | admin |
+|---|---|---|---|
+| `services` | S published, all columns | S published | S, I, U, D all rows |
+| `lookbook_items` | S published, all columns | S published | S, I, U, D all rows |
+| `testimonials` | S published, all columns | S published | S, I, U, D all rows |
+| `settings` | S public rows, columns `key, value, is_public, updated_at` | S public rows | S, I, U, D all rows |
+| `availability` | none | none | S, I, U, D |
+| `blocked_dates` | none | none | S, I, U, D |
+| `appointments` | none | none | S, I, U (statuses per trigger); no D (OD-17A) |
+| `artwork_submissions` | none | none | S; U on `status`, `reviewed_by`, `reviewed_at` only; no D (OD-17B) |
+| `contact_messages` | none | none | S; U on `status` only; no D (OD-17, R1) |
+| `admin_users` | none | S own row | S all rows |
+
+**Settings note (OD-15):** the `settings` rules above are unchanged, including the public-read policy and the anonymous column grants, which are preserved for future public keys. While the registry is empty and no row has `is_public = true`, `anon` and `auth` read no `settings` row.
+
+`admin` is the same Postgres role as `auth`, so RLS is what separates them. Every `authenticated` policy is either `using (published)` (public tables) or `using ((select private.is_admin()))`.
+
+```sql
+create policy "published rows are public" on public.services
+  for select to anon, authenticated using (published = true);
+create policy "administrators manage services" on public.services
+  for all to authenticated
+  using ((select private.is_admin())) with check ((select private.is_admin()));
+```
+
+Permissive policies combine with OR, so an Administrator gets the union. No policy contains `auth.uid() is null`. Every `update` policy has both `using` and `with check`.
+
+Consequences for code:
+
+- RLS hides rows from a select without an error and makes a denied update or delete affect zero rows with no error. Repositories must check row counts (Requirement 14.7).
+- A column grant means `select('*')` as `anon` fails on `settings`. Repositories list columns.
+
+## Storage design
+
+### Bucket and policy matrix
+
+| | `artwork-pending` | `public-media` |
+|---|---|---|
+| Visibility | private | public |
+| Purpose | Customer submissions, and the retained original after approval | Images that an Administrator has explicitly uploaded or published for the site, including separate copies of explicitly published artwork |
+| File size limit | 8 MB, set as 8,388,608 bytes (OD-14(a), decided at G3) | same |
+| Allowed MIME types | `image/jpeg`, `image/png`, `image/webp` | same |
+| anon: read | denied | download by public URL only; no listing |
+| auth (non-admin): read | denied | same as anon |
+| anon and auth: write, update, move, delete | denied | denied |
+| admin: read and list | allowed (select policy) | allowed |
+| admin: upload, replace | no policy; no upload path exists in this spec | allowed (insert and update policies) |
+| admin: delete | allowed | allowed |
+| Object key | `submissions/{submission_id}/{uuid}.{ext}` | `{area}/{uuid}.{ext}` where area is `services`, `lookbook`, `testimonials` |
+
+**Two buckets (OD-19(f), decided at G3).** The design defines exactly two buckets, `artwork-pending` and `public-media`, and no separate private draft bucket. Bucket names do not represent approval, review or publication status. `artwork_submissions.status` gates the explicit publication action under the OD-19(d) approved-status clarification, a documented workflow rule that this foundation neither implements nor enforces. `lookbook_items.published` determines continuing public visibility, and a later status change does not automatically unpublish an existing public item. Any further bucket needs separate justification, review and explicit approval.
+
+Supabase documents that a public bucket serves any object to anyone who has its path regardless of policies, that file listing still follows policies, and that a signed URL bypasses policy once issued. The design follows from that:
+
+1. Anything in `public-media` is public from the moment it is uploaded. Only Administrators can write there, and object keys use random UUIDs, so images that are not yet intended for public display are unguessable but not private. Nothing derived from a customer submission may enter `public-media` except through the explicit publish action (OD-19).
+2. `artwork-pending` is never made public, and no code path moves or re-flags an object when a status changes.
+3. An Administrator views a pending image through a signed URL generated with the Administrator's own session and a fixed lifetime of 60 seconds (OD-14(b), decided at G3), held in `SIGNED_URL_TTL_SECONDS`. The URL is never stored. A slow connection or delayed image load can let the URL expire before the image loads. The lifetime is not silently extended, and any change to it is an explicit decision.
+4. **No upload path exists.** No browser-reachable role has an `insert` or `update` policy on `artwork-pending`, and the foundation provides no artwork upload endpoint, no function that uploads, and no privileged client. A future upload feature needs its own reviewed security design (see "Deferred capabilities and known gaps").
+5. Bucket size and MIME limits are defence in depth. They are checked from declared metadata, so the server's content check (Requirement 16.2) remains the real control once an upload feature exists.
+
+Policy SQL (illustrative):
+
+```sql
+create policy "admins read pending artwork" on storage.objects
+  for select to authenticated
+  using (bucket_id = 'artwork-pending' and (select private.is_admin()));
+create policy "admins delete pending artwork" on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'artwork-pending' and (select private.is_admin()));
+create policy "admins manage public media" on storage.objects
+  for all to authenticated
+  using (bucket_id = 'public-media' and (select private.is_admin()))
+  with check (bucket_id = 'public-media' and (select private.is_admin()));
+```
+
+**Bucket creation.** Buckets are created by a committed migration using SQL on `storage.buckets` (Supabase documents `insert into storage.buckets` as a supported method). That choice is made because the config-file route needs account authentication, which the workflow excludes. That `file_size_limit` and `allowed_mime_types` can be set in the same insert is **unverified** and is checked first. The Static_Migration_Check allows inserts into `storage.buckets` only, and no other data insert. Deleting Storage objects through SQL against `storage.objects` is avoided: object removal goes through the Storage API so the file and the row stay consistent.
+
+### Upload validation and naming
+
+`validateUpload({ bytes, declaredMimeType, filename })` returns `Result<{ mimeType; extension; sizeBytes }>`:
+
+1. Reject size 0 or above `UPLOAD_SIZE_LIMIT_BYTES` (8,388,608).
+2. Detect the real type from leading bytes: JPEG `FF D8 FF`; PNG `89 50 4E 47 0D 0A 1A 0A`; WebP `RIFF` at offset 0 and `WEBP` at offset 8.
+3. Reject if the real type is not allowed.
+4. Reject if the declared MIME type or the filename extension names a different type than the real one.
+5. Return the verified type and the extension derived from it.
+
+`buildArtworkObjectPath(submissionId, extension)` returns `submissions/{submissionId}/{randomUUID}.{extension}`. The client filename is never used. These are pure primitives with no caller in this spec. Decoding, re-encoding and metadata stripping need an image library and raise a privacy question (EXIF location data). They are deliberately deferred (OD-14(c), decided at G3): originals are not modified by an image-processing pipeline in this foundation and no image-processing dependency is added. The deferral is not a finding that EXIF metadata is harmless. A future upload feature must assess and decide image processing and metadata stripping before it is released, accounting for the risk that originals contain location or other sensitive metadata. Administrator-only access to pending images does not remove that risk. Any later decision to add image processing or a dependency needs its own separate approval.
+
+**Retention and deletion of stored images (OD-17C, decided at G2 (Task 4): Option 1).** The Administrator Storage `delete` policies on `artwork-pending` and `public-media` shown above are preserved exactly, with no grant or policy added or removed. They are not approval of a new deletion workflow, retention schedule or automatic cleanup. No retention period is defined for pending, rejected, approved-but-unpublished or published images, and there is no automatic cleanup, scheduled deletion or database job. No new deletion function, ordered deletion procedure or storage-cleanup implementation is authorized. Deleting an `artwork_submissions` row does not delete its Storage object, and deleting a Storage object does not delete its row, so neither operation is coordinated deletion. Objects are removed through the Storage API, never through direct SQL against `storage.objects`. Approval does not delete or move the original, and publishing writes a separate `public-media` copy and preserves the original. **Unresolved future behaviour:** whether and when a `public-media` object is removed after its artwork is unpublished or withdrawn is not decided. Before any upload, artwork administration or publication-withdrawal feature ships, its separately reviewed and approved Consumer_Spec must define the retention policy for each image class, who may delete each object and under what conditions, the coordination between submission metadata and Storage objects, the deletion order, consistency guarantees and partial-failure handling, the unpublish and withdrawal behaviour above, privacy-copy changes, and security and authorization controls. OD-14 and OD-19 are unchanged.
+
+## Authentication and administrator authorization
+
+**Identity.** Administrators are Supabase Auth users. Authority comes from a row in `admin_users`, read by `private.is_admin()`.
+
+| Option | Why not recommended |
+|---|---|
+| `user_metadata` role claim | Supabase documents it as editable by the user. Never usable for authorization. |
+| `app_metadata` role claim | Not user-editable, but it stays in the JWT until refresh, so revocation lags. Needs an Auth hook or admin API call to maintain, and that needs a privileged key. |
+| `admin_users` table (recommended) | Revocation is immediate, auditable, and reviewable in SQL. Costs one indexed lookup per policy evaluation, wrapped in `(select ...)` so Postgres can cache it per statement. |
+
+**First administrator (OD-02).** Performed by the owner in the Supabase Dashboard on the Mac, never by Kiro, never from Windows and never by application code: create the Auth user in the Dashboard, then insert one row into `admin_users` from the Dashboard's SQL editor. `anon` and `authenticated` have no write grant on the registry. The steps go in `docs/SUPABASE.md`. Public signups are disabled in the Auth settings of every project. Task 2 documented the official setting label as "Allow new users to sign up". Whether disabling it leaves the Email provider enabled, and whether the first Administrator can still sign in with email and password, is **unverified**, and the owner verifies both in the Dashboard (a pending owner verification, G1, OD-02).
+
+**Sign-in method (OD-04) and MFA (OD-03).** Recorded at G1 (task 3): administrators sign in with email and password combined with required TOTP MFA. Email and password depend on the Email provider staying enabled after public signups are disabled, which the owner has not yet verified (OD-02). The MFA enforcement mechanism is not decided (see `private.is_admin()` above and OD-03). The login UI belongs to the admin spec.
+
+**Session handling.** Cookies via `@supabase/ssr`; refresh in `proxy.ts` limited to `/admin` and `/auth`; identity checks with `getClaims()`. Any response that sets a session cookie must not be cached by a shared cache, so the proxy applies the cache headers `setAll` provides.
+
+**Authenticated non-admin users.** With public signups disabled, none should exist. The design still treats them as untrusted and tests them (Requirement 13).
+
+## Environment-variable design
+
+| Variable | Visibility | Read by | Status |
+|---|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | public | `lib/supabase/env.ts` | exists in `.env.example` |
+| Publishable_Key variable (`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`) | public | `lib/supabase/env.ts` | the user intends to use the Publishable Key (K9); the name `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` was **approved at G1 (Task 3, OD-05)**; it replaces `NEXT_PUBLIC_SUPABASE_ANON_KEY` |
+| `NEXT_PUBLIC_SITE_URL` | public | existing | unchanged |
+| `RESEND_API_KEY`, `EMAIL_*` | server-only | later spec | unchanged, not used here |
+| `SUPABASE_SERVICE_ROLE_KEY` / any secret key | not used | nothing | the foundation reads it nowhere; G1 (Task 3, OD-05) approved removing the `SUPABASE_SERVICE_ROLE_KEY` placeholder from `.env.example` and `.kiro/steering/tech.md`; the file edits are scheduled for Task 12.1, not Task 3 |
+
+**Operator-only variables (not application environment variables).** These are never read by application runtime code, never placed in any repository file, `.env*` file, `.env.example` or Vercel, and never given a `NEXT_PUBLIC_` form. The names are proposals for the test harness, not features of any tool.
+
+| Variable (proposed name) | Read by | Notes |
+|---|---|---|
+| Database_URL (`NAILUP_DEV_DATABASE_URL`) | `tests/supabase/support/` inside the Tier 2a test process; the `--remote=` argument of an approved CLI command | Secret. Loaded per approved operation from the user-managed credential file outside the workspace into one process, and removed afterwards. The harness reads it in-process, so it is not on a command line. A CLI command receives it as `--remote=`, an argument exposure accepted only through OD-26. |
+| `SUPABASE_DB_PASSWORD` | nothing | **Not used.** The password is part of the Database_URL. It is not loaded, set or added to this design without a separate, documented justification and user approval. |
+
+No approval reminder token is used (OD-26, O2). The explicit, operation-specific approval in the conversation is the authorization control.
+
+**Database_URL handling on Windows (Requirement 25).**
+
+- It contains the database password and can change the whole database. It is more powerful than any API key.
+- **Store.** A user-managed credential file outside the repository and outside the workspace, created, populated and relocated by the user only. It holds a single line containing only the `NAILUP_DEV_DATABASE_URL` value. Its exact path is recorded when the user supplies it (O1 open). `.gitignore` is not treated as protection, because it does not stop local processes or agent tools from reading a file.
+- **Per-command loading.** An approved command run by Kiro reads the file in its own PowerShell process into the process-scoped `NAILUP_DEV_DATABASE_URL`, runs the approved operation, and removes the variable in the same call. No persisted User-level or Machine-level Windows environment variable is used (Requirements 23.11 and 25.4). The command text references only the file path and the variable, never the value.
+- **Argument exposure (accepted only through OD-26).** No script, npm script or wrapper passes it to another program as an argument (Requirement 25.9). The CLI documents the URL form of `--remote` as an argument, and no documented option reads the URL from an environment variable, a file or standard input. When an approved CLI command uses `--remote="$env:NAILUP_DEV_DATABASE_URL"`, PowerShell expands the value before the CLI starts, so the full URL, including the password, is in that CLI process's argument list while it runs and may be visible to administrators and security software on the managed device. The Tier 2a harness reads the value in-process and does not place it on a command line.
+- **Mandatory pre-check (every Kiro-run CLI operation, O7).** In the same command and before the CLI starts: parse the URL; abort unless its host exactly equals an Approved_Project_Allowlist host; abort unless the scheme is `postgres` or `postgresql`; abort on `sslmode=disable`; abort if any `PGSSL*` variable is set; abort if `NODE_TLS_REJECT_UNAUTHORIZED` is `0`. It prints only a status word, never the value, and fails closed. TLS verification is never disabled or bypassed.
+- **Mandatory output redaction (every Kiro-run CLI operation, O7).** Standard output and standard error pass through a redaction filter before they reach the conversation or any log, replacing at least the full URL, the password, its percent-encoded form and any `user:password@` form. The filter is **not assumed reliable**: its forms and limits are assessed when it is implemented, and it is validated on a separately approved read-only operation before any write operation. Unknown output forms remain a residual risk, handled by password rotation after any suspected exposure (Requirement 22.4).
+- It is never written to `.env.example`, any `.env*` file, `supabase/config.toml`, a migration, a document, a test fixture, a commit or Vercel. It has no `NEXT_PUBLIC_` form.
+- **No agent inspection.** Kiro never prints, displays, quotes, copies or reports the value, never opens or reads the credential file with an agent tool, and never prints environment variables (Requirement 25.5).
+- The harness and every Kiro-run CLI command refuse to print the URL or password, and refuse a host outside the Approved_Project_Allowlist.
+- If a Dashboard string is IPv6-only and the Windows network is IPv4-only, the Dashboard's session-mode pooler string is the IPv4-compatible alternative. The official guide recommends a direct connection for migrations and says the shared pooler is IPv4. **Documented:** both strings come from the Dashboard Connect dialog on the Mac, with reserved password characters percent-encoded.
+
+**Validation.** `lib/supabase/env.ts` parses the two public variables with Zod on first client creation, never at import, so `npm run build` works with no Supabase variables (Requirement 1.4). A failure throws a `ConfigError` naming the variable and never echoing a value.
+
+**`.env.example` and `.env` (user clarification, not independently verified).** An earlier check on 2026-12-21 listed, by name only, non-empty values for `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `RESEND_API_KEY`, `EMAIL_FROM` and `EMAIL_BUSINESS_NOTIFICATION` in `.env.example`. The user has since stated that they copied `.env.example` to `.env` on the Windows development machine, removed the real values from `.env.example`, and keep the actual local values in `.env`, and that `.env.example` was never committed with real credentials. This spec records that statement as the user's statement and has not verified it. What was inspected: only the earlier names-only check of `.env.example` described above, which listed variable names and whether each value was non-empty, and whose values were not read, printed or copied. That check pre-dates the user's statement and has not been repeated. What was not inspected: no value of `.env.example` and no part of `.env` has been read. `.env.example` is the sanitized example file and `.env` is the local environment file holding actual local values. `.env` must stay Git-ignored (the `.gitignore` read earlier in this session lists `.env`, and task 1 records it again), and its values must never be exposed to Kiro, chat, logs, source control or any `NEXT_PUBLIC_` variable. Whether any earlier-populated key needs rotation remains the user's decision (risk R16). The spec tasks never read or copy those values.
+
+**Per environment.** Hosted values for the public variables are set in the Vercel project settings per environment. Which Supabase project Vercel Preview uses versus production is undecided (OD-18), and a Preview deployment must never receive production values.
+
+## Migration, type generation and environments
+
+### Workflow
+
+Migrations are written by hand. `supabase db diff` and `supabase db pull` need Docker, so they are not used. Every migration passes through this review sequence (Requirement 23.4):
+
+1. Kiro writes the SQL file in `supabase/migrations/` and the user reads it. This is local only. For every migration after the first, this step starts only after the previous migration was applied, matched in the history and passed its required tests (see "Migration sequence" below).
+2. The Static_Migration_Check and Tier 1 tests pass locally (no network).
+3. **Approval A, dry run.** The user approves, in the conversation, the named operation "`db push --dry-run` to nail-up-dev". Kiro runs it from Windows with the mandatory pre-check and output redaction, and reports the redacted output. **Documented:** `--dry-run` prints the migrations that would be applied without applying them. **Unverified:** that it connects to Dev_Database to read the migration history. This is an inference, and the design treats a dry run as a Remote_Operation to stay safe. An approval for the dry run never authorizes the apply.
+4. **Approval B, apply.** After reviewing the dry-run output, which must show exactly that one migration, the user approves the named operation "`db push --yes` of migration `<name>` to nail-up-dev". The approval names the exact migration and the `--yes` flag. **Documented:** a push to a hosted database lists what it will do and asks once for confirmation, defaulting to No, and CLI v3 never prompts an AI agent, so a Kiro-run hosted change fails without `--yes`. Kiro runs it with the pre-check and redaction, and reports the migration version and the database objects changed so that the user can verify them in the Dashboard on the Mac.
+5. **Approval C, verify.** The user approves "`migration list` against nail-up-dev" (read-only). Kiro runs it with the pre-check and redaction, and reports the redacted output. **Documented:** it lists local migration files next to the target's migration history, compared by timestamp.
+6. **Approval D, tests (only where the migration has tests).** The user approves "Tier 2 test run of the named test files against nail-up-dev". Kiro runs the single test command and reports the redacted result. The tests confirm that the history matches the files (Requirement 21.1). **Approval D is not granted by this design and is not covered by Approvals A to C.** A migration is not "verified" for the sequence rule below until its history check matched and its required tests passed.
+
+Kiro runs each of steps 3 to 6 only after that step's own Operation_Approval, and never runs any command because a Database_URL is available. After each apply, the user verifies the reported objects visually in the Dashboard on the Mac. One approval covers one named operation once. Steps 3 to 5 also stay blocked until OD-26 is decided, because the documented URL form is a command-line argument. **Migration sequence (Requirements 2.19 to 2.21).** This is a mandatory lifecycle, one migration at a time, in migration-number order 1 to 9 (as named in `tasks.md`): (1) create migration N; (2) review it; (3) obtain the user's separate Operation_Approval for each remote step; (4) apply it; (5) verify the history and complete its required tests; (6) only then create migration N+1. The file of migration N+1 does not exist in `supabase/migrations/` until step 5 of migration N is complete. The presence of migration N's file, or the completion of an earlier migration-creation task, is not enough. A dry run that shows anything other than the single expected migration stops the procedure, and no workaround applies several migrations together. This also means `db push`, which documents that it covers everything pending, never sees more than one pending migration. Every remote step needs its own Operation_Approval from the user. The task dependency graph lists waves only. It schedules tasks, has no dependency edges, cannot express this lifecycle, and never authorizes creating, reviewing or applying a migration out of sequence. Some tasks sit in earlier waves than this lifecycle allows, so the sequence is enforced by these written rules, by each migration task's `Migration sequence` bullet and by the person or agent running the plan, not by the graph. Migration contents and file names are not changed by this rule.
+
+**What `db push` considers.** **Documented:** a push to a hosted database lists what it will do, and the list covers migrations, custom roles, seed files and vault secrets, not only migration files. It has `--include-roles` and `--include-seed` options and a `--skip-vault` option. To keep the push limited to migrations, this project has no `supabase/seed.sql` and no `supabase/roles.sql`, never uses `--include-seed` or `--include-roles`, and requires the dry-run output to show only the expected migration (Requirements 2.14 and 2.15). A future, separately approved specification may change that restriction. How the CLI treats vault secrets when no `config.toml` exists is **unverified**, so the dry-run output is checked for it.
+
+### Operations table
+
+Status key: **documented** means the CLI v3 reference (read 2026-12-21) says so. **Unverified** means the reference is silent or the behaviour is inferred, so the task verifies it against the installed CLI's `--help` and a first approved read-only run before relying on it.
+
+| Group | Operation | Status |
+|---|---|---|
+| **A. Local file-only (no network, no Docker, no login)** | `supabase migration new <name>` creates a local migration file | documented |
+| | `supabase init` scaffolds `supabase/` | unverified (not read this session); optional, because `migration new` creates the migrations folder |
+| | Static_Migration_Check, Tier 1 Vitest, `next build`, `supabase --help` | local; no Remote_Operation |
+| **B. Remote with a database URL (each needs its own Operation_Approval; Kiro runs it under the OD-26 record with the mandatory pre-check and redaction; `migration repair` is NOT PERMITTED; every CLI row is blocked until OD-26 is recorded, because the URL is a command-line argument)** | `supabase db push --remote=<url> --dry-run` and `supabase db push --remote=<url>` | documented that `--remote` accepts a database URL; confirmation prompt defaults to No; it also covers roles, seed files and vault secrets; whether it contacts the Management API or needs Docker is **unverified** (the reference lists no Docker need for push) |
+| | `supabase migration list --remote=<url>` (read-only) | documented; URL must be escaped per RFC 3986 |
+| | `supabase migration repair --remote=<url>` (changes history; separate approval) | documented; asks for confirmation on a hosted database |
+| | `supabase db query --remote=<url> --read-only` | documented; skips confirmation on a hosted database; read-only transaction |
+| | `supabase db advisors --remote=<url>` | documented; read-only security and performance advice; planned for deprecation |
+| | `supabase gen types --remote=<url>` | documented flag only. Automated use is **blocked** (see Type generation). Whether it needs Docker, and which TypeScript form the installed version accepts, are **unverified** |
+| | `pg` connection for the Security_Test_Suite | not a CLI feature; the URL stays in-process and not on a command line; needs OD-24 install approval |
+| **C. Genuinely need Docker (not part of this workflow)** | `supabase start`, `status`, `stop`, local `db reset`, `db diff`, `db pull`, the database step of `supabase pull`, `db dump`, `supabase test db`, declarative schema `generate` and `sync` | documented (shadow databases or containers) |
+| **D. Need Supabase account or Management API authentication (not used)** | `supabase login`, `supabase link`, `--remote=<project ref or branch>`, `--project-ref`, config and function pulls, bucket seeding from `config.toml` | documented |
+| **E. Manual Dashboard work on the Mac** | Create the first Auth user; insert the first `admin_users` row in the SQL editor; disable public signups; enable TOTP MFA (required by OD-03); read keys; read the connection string; reset the database password; inspect and restore backups | the owner's task, never Kiro's |
+
+The deprecated `--db-url` form is not used. **Documented:** it still works in v3 and is removed in v4.
+
+**Never used:** `db reset --remote` or any remote reset, remote schema drops, truncates or whole-table deletes. **Documented:** `db reset --remote` drops every user schema on the target.
+
+### Type generation
+
+**Automated type generation and drift checking are blocked.** The investigation used only the CLI reference read on 2026-12-21. No command was run and no request was made.
+
+| Mechanism | Classification |
+|---|---|
+| `supabase gen types` with `--remote=<url>` | **Documented** flag. The URL is a command-line argument, so the password would appear in the process argument list. |
+| Reading the URL from an environment variable, a file or standard input | **Not found in the reference. Unsupported.** No such CLI feature is assumed. |
+| A Node wrapper, a spawn without a shell, or shell expansion | **Does not solve the problem.** The expanded value still reaches the child process as an argument. A script or reusable wrapper is not authorized. Shell expansion in a Kiro-typed, individually approved command is authorized only where the OD-26 record accepts that argument exposure, with the mandatory pre-check and redaction. |
+| `--password` | Documented for the linked-project form. The reference says it is **not used for a database URL**. |
+| Linked-project or project-reference forms, and `SUPABASE_DB_PASSWORD` | Need `supabase link` or account authentication. **Not used.** |
+| Generate the TypeScript types in the Dashboard on the Mac and give the file to the project | Possible, **unverified**, and not chosen. It needs the user's separate approval. |
+
+**Drift policy (Requirement 20.7).** Once the user records an OD-26 decision that approves a mechanism, a drift check is mandatory, because tasks 30.1 onward depend on the committed file matching the schema. The check is defined for the approved mechanism only, and the design does not choose it. With a CLI generation, the freshly generated output is compared with the committed file. With a Dashboard download, the downloaded file is compared with the committed file, and who downloaded it, when and from which project is recorded. CLI and Dashboard output are not assumed identical. A Dashboard download is a manual owner action, and is not a Remote_Operation under the glossary. The comparison is deterministic (a documented byte or normalized-text comparison, chosen with the mechanism). A positive control (an unchanged file passes) and a negative control (an altered Scratch_Fixture copy in a temporary location is detected) are both required, and the check never touches the committed file or application source (Requirements 20.8 to 20.10).
+
+Until OD-26 has a recorded decision that names the mechanism for obtaining the types (see "OD-26 option consequences"), the repository has no `db:types` and no `db:types:check` script, and tasks 28.1 and 28.2 are blocked. A mechanism that places the credential in a command-line argument is possible only if the record explicitly accepts that exposure, and never as a script or wrapper. Docker is not a fallback. The placeholder `Database` type from task 10.1 stays in place meanwhile, and every task that needs the generated file waits (tasks 30.1 onward).
+
+### Recovery
+
+- Applied migrations are never edited. A faulty migration is corrected by a **new forward-fix migration**, which passes the same review sequence.
+- Migration history problems (a file and a history entry out of step) are handled with `migration repair` only after a separate approval, because it changes the history table.
+- Before any migration with a Restricted_Statement, the user checks the Dashboard backup options on the Mac. This design promises no automatic rollback and no point-in-time recovery, because the available backups depend on the project's plan, which this spec does not know. `supabase db dump` needs Docker and is not used.
+- If Dev_Database is damaged beyond a forward fix, the owner decides on the Mac whether to restore a Dashboard backup or recreate the project and re-apply the migrations in order. That is a manual owner action.
+- Dev_Database holds no real customer data, which limits the harm of any failure. This assumption is recorded (A5).
+
+### Destructive statements
+
+A Restricted_Statement is one of: `drop table`, `drop column`, `drop schema`, `truncate`, `delete from`, `update` on existing rows, `alter column ... type`, `drop policy`, `drop constraint`, `drop trigger`, `drop function`. The first group is data-destroying and is never allowed in this spec's migrations (Requirement 2.6). The `drop policy`, `drop constraint`, `drop trigger` and `drop function` group is allowed only for forward fixes, only with an Approved_Marker comment `-- nailup:approved-restricted: <reference>`, and only after the user has approved that statement separately from approving the push. The Static_Migration_Check rejects an unmarked occurrence.
+
+### TLS precondition
+
+`NODE_TLS_REJECT_UNAUTHORIZED=0` was found in the Windows User environment on 2026-12-21. It disables certificate verification for every Node.js HTTPS call, including `npm install`, `fetch`, supabase-js, `pg` (if its SSL options inherit it; **unverified**) and `next dev`. The Go-based Supabase CLI binary does not read that variable (**unverified** in this spec; stated from general knowledge). The user will remove the variable and restart Kiro separately or, because the laptop is managed and the persisted variable cannot be changed, use the approved process-scoped launch described below. Until the reading is not `0`:
+
+- Every Node.js Remote_Operation, every dependency installation and every package version check aborts if the variable equals `0` (Requirement 23.10). The test harness checks it before connecting. Tasks check it before `npm install`.
+- The variable is never set to `0` for any operation, and Kiro never changes the user's environment.
+- Package versions are not recorded in this spec. The versions seen earlier were obtained while the variable was set, so they are discarded and re-verified after the precondition passes.
+- **Every `pg` connection verifies the server certificate (Requirement 24.13).** The tests never set `rejectUnauthorized: false`, never use `sslmode=disable` or any other option that disables certificate validation, and never assign `NODE_TLS_REJECT_UNAUTHORIZED`. Because a source scan cannot read the operator's Database_URL, the harness also validates the supplied URL at runtime before any connection and fails closed (pre-connection guards 5 and 6 of the Tier 2 guards, URL parsing and TLS-configuration validation, with the `PGSSL*` rejection at guard 3, Requirement 24.16). If Node cannot verify the Supabase certificate chain with the system certificates, the tests stop. The proposed remedy is a CA certificate file that the user downloads from the Dashboard on the Mac and the test passes to `pg` as the trusted CA. That remedy is **unverified**: whether Supabase offers such a file for this project, and whether `pg` accepts it as documented, must be confirmed before use. A Tier 1 scan fails on any disabled verification (Requirement 24.14).
+
+**Approved managed-laptop workaround (G5 Part A, method only).** The persisted User-level variable cannot be changed on the user's managed Wipro laptop. The user approved launching Kiro from a fresh, ordinary, non-administrator PowerShell process in which the variable has been removed from that process environment only. Persisted User-level and Machine-level settings, the registry and corporate policies are not touched, no certificate or proxy setting is changed, and normal Node.js TLS certificate verification stays enabled. After the restart, Kiro reads only that one variable at process scope and records only whether it is `0`. The launching terminal never holds the Database_URL: Kiro's launching terminal never holds the credential, which is loaded per approved command only, from the user-managed credential file outside the workspace. The security requirement is unchanged: every dependency installation, package version check and Node.js Remote_Operation still aborts while the variable reads `0` (Requirement 23.10), and the test harness checks it again before connecting. If Kiro cannot be launched with the sanitised environment, if the laptop's policy prevents it, or if certificate verification fails, the work stops and the blocker is reported. No TLS bypass is used. This approves the method only and does not mean the precondition has passed. A corporate TLS-inspecting proxy could make certificate verification fail once the variable is absent (**unverified**, not tested); that case also stops the work.
+
+## Error handling
+
+- **Validation**: Zod at every entry point returns `validation` with field errors. The database checks are a second layer.
+- **Authorization**: `unauthenticated` for no valid session, `forbidden` for a valid non-admin session or a denied write.
+- **Not found and silent denial**: a zero-row write is never success.
+- **Conflict**: unique, foreign-key and status-transition failures.
+- **Storage**: sign and remove failures return `storage`.
+- **Configuration**: missing or malformed variables throw `ConfigError` at first use, naming the variable only.
+- **Logging**: never keys, tokens, cookies, request bodies, row contents, the Database_URL or its password.
+- **User-facing text**: fixed sentences per code in Canadian English. Raw database text never reaches a user.
+
+## Testing strategy
+
+Two tiers. Tier 1 needs no network. Tier 2 touches only Dev_Database, only after an Operation_Approval, and is run by the user.
+
+**Tier 1, `npm test` (Vitest, jsdom config, no network, no Database_URL).**
+
+- Static_Migration_Check: parses `supabase/migrations/*.sql` as text and checks naming, header comment, RLS enabled for each created `public` table, explicit `to` roles, no `auth.uid() is null`, `(select ...)` wrapping, no `user_metadata`, no data inserts (except `storage.buckets` and the one narrow `private.status_transitions` exception: an `insert into private.status_transitions (machine, from_status, to_status)` with a plain `values` list only, where migration 5 inserts only the five OD-09 `appointment` rows `pending→confirmed`, `pending→cancelled`, `confirmed→completed`, `confirmed→cancelled` and `confirmed→no_show`, migration 6 inserts only the four OD-13 `artwork` rows `pending→approved`, `pending→rejected`, `approved→pending` and `rejected→pending`, and the combined rows of all migrations equal that approved set of nine exactly, with no duplicate, missing, extra or same-status row and no `select`, `on conflict`, other column or other table; every other `insert into` fails), no data-destroying Restricted_Statement, and an Approved_Marker on each allowed restricted statement.
+- Unit tests: environment validation, error mapping, `requireAdmin` with a fake client, repository row parsing, zero-row handling, mappers, settings registry, transition tables, upload validator, object naming, proxy matcher and `updateSession` with a mocked client, and the TLS and allowlist guard functions.
+- **`server-only` in Vitest.** The `server-only` package throws when imported outside a server bundle, so a test that imports a module with `import "server-only"` must begin with `vi.mock("server-only", () => ({}))`. Each such test file carries the mock. `vitest.config.ts` and `tests/setup.ts` are not changed. (This behaviour of the package is stated from general knowledge and is confirmed by the first test that imports such a module.)
+- Source-scan tests: no module reads a secret or the Database_URL, no client-component import of Supabase modules, `server-only` marker, no `getSession` in authorization code, no console logging in `lib/db` or `lib/supabase`, `.env.example` placeholders only, no contact or upload write code paths, no disabled TLS verification in `tests/`, `scripts/`, `lib/` or `proxy.ts` (Requirement 24.14), no `COMMIT`, `TRUNCATE`, `DROP` or autocommit in `tests/supabase/` (Requirement 24.12), and no `any` in `lib/db` without a justifying comment (Requirement 20.6). The scan for forbidden commands (`supabase login`, `supabase link`, `db reset`, `docker`) reads only the `scripts` of `package.json` and executable command snippets such as shell code fences in task and operating documents, and it ignores explanatory prose that names them as prohibited.
+- **Seed and roles scan (Requirements 2.14 to 2.18 and 2.22).** The shared scan fails if `supabase/seed.sql` or `supabase/roles.sql` exists, or if `supabase/config.toml` exists and holds an active seed configuration. Active means a `[db.seed]` section header, a dotted key beginning `db.seed` (for example `db.seed.enabled`), or an inline table assigned to `seed` under `[db]` or to `db` at the top level. Text after `#` is a comment and is not active. The scan also fails on `--include-seed` or `--include-roles` in a `package.json` script entry or an executable command snippet, and ignores explanatory prose. The detection is a line-oriented text check, with no claim of full TOML coverage. A form it cannot reliably detect (for example a multi-line inline table) is recorded as a limitation, and a verified TOML parsing approach must then be identified and approved before the scan is called complete (Requirement 2.18). Its tests use a Scratch_Fixture for each case. The scan reads only those paths, plus the names and entry types (never the contents) of the entries directly inside `supabase/` for the configuration-file rule, and no environment or credential-bearing file. It sits in the same task as the other source scans (task 14.1), and the `--include-seed` and `--include-roles` ban stays in the RMAP. **Configuration-file rule (Requirement 2.22).** Only a regular, readable `supabase/config.toml` is supported, and its seed check is the line-oriented check above. The scan takes its file-system access as an input that reports the existence and type of a path, the names and types of a directory's entries, and the text of a file, so that tests can represent every entry type in memory. The real run backs that input with Node's built-in file-system functions, using link-aware lookups (an `lstat`-style type lookup and a directory listing that returns entry types), never a lookup that follows symbolic links, so a symbolic link is seen as a link and not as its target. That Node behaviour, and how Windows junctions are reported, are stated from general knowledge and are **unverified** in this repository, and the first test that exercises the real backing confirms them. `supabase` is concluded absent only when the link-aware lookup reports that the path does not exist. Any other outcome, including an error, fails, and a dangling symbolic link is not absent. The scan fails, naming the path and the reason and printing no contents, when `supabase` exists but is not a directory (a symbolic link counts as not a directory, whether or not it resolves); when `supabase/` exists but its entries cannot be listed; when any other direct entry has a name that begins with `config.` (compared without regard to letter case and not exactly `config.toml`), whatever its type, including `config.json`, `config.jsonc`, `config.toml.bak`, `Config.toml`, a symbolic link and a directory with such a name; when `config.toml` exists together with any such entry; when `config.toml` is not a regular file (a directory, a symbolic link, whether or not it resolves, or another type); when `config.toml` cannot be read as text; and when an entry's type cannot be determined as a regular file or a directory. A missing `supabase/` directory, or one with no `config.*` entry, passes. The scan does not require either to exist. The scan does not validate TOML syntax. A readable `config.toml` that is syntactically malformed is not rejected for that reason, which is the limitation of Requirement 2.18. JSONC is not supported. A CLI v3 `supabase init` creates `config.jsonc` (documented in the Task 2 Verification Log), which this scan rejects, and this plan never runs `init`. Another format needs a verified parsing approach approved by the user.
+- Property-based tests with fast-check 4.11.0, at least 100 runs each (Properties 4 to 13, and the TypeScript side of 1 and 2).
+
+**Tier 2, `npm run test:supabase` (Vitest node config, `pg` and the Publishable_Key, no Docker).** Run only by the user, after an Operation_Approval. `vitest.supabase.config.ts` includes `tests/supabase/**/*.supabase.spec.ts` and sets serial execution. The default config does not match that suffix, so `npm test` skips it.
+
+**Script arrangement (Requirements 24.12 and 24.17).** The Tier 1 scan lives in one shared module, and no script calls another test script. The planned arrangement, to be written in task 17.1 and not applied now:
+
+| Entry | What it does | Calls another test script? |
+|---|---|---|
+| `npm test` (the existing script) | Runs the default Vitest set. The scan module is included there as a test, so the scan runs on every `npm test`. | No |
+| A scan-only script (for example `check:scan`) | Runs only the scan test file with Vitest. | No |
+| The Supabase test script | Runs the Supabase Vitest config. | No |
+| An npm `pre` hook for the Supabase test script (for example `pretest:supabase`) | Runs the scan-only script first. It is an **additional safeguard, not the security boundary**: npm can be run with `--ignore-scripts`, and the hook's behaviour is an implementation-time verification item. | Calls the scan-only script only |
+| The Supabase suite's global setup | Imports the same scan module and runs it in-process before any guard that can open a connection. It aborts on any violation. This is the boundary that does not depend on the npm hook. Vitest `globalSetup` behaviour (that it runs once before the test files in the main process and that an error it throws stops the run) has **not been verified in this spec**. It is an implementation-time verification item against the installed Vitest version and the actual configuration. | No |
+
+Intended behaviour per invocation path (Requirements 24.12, 24.17):
+
+| Invocation | What runs the scan | If it fails |
+|---|---|---|
+| `npm test` | The scan is one of the default Vitest tests. | The run fails. `npm test` opens no connection to Supabase in any case. |
+| `npm run test:supabase` | The `pre` hook (safeguard) and then the global setup (boundary). | The hook stops the run if it runs. If the hook is skipped, the global setup still aborts before any connection. |
+| Direct Vitest with the Supabase configuration | The global setup only. | The run aborts before any connection. |
+
+No script invokes `npm test` or the Supabase test script, so there is no script cycle, and the scripts are non-recursive. The mandatory scan never depends on the npm hook alone. The script entries `check:scan`, `pretest:supabase` and `test:supabase` are proposed here, with the purpose and relationship above, for G4 **Approval 3** (task 6). Documenting them is not approval. Approval 3 is not granted by this document, and none of the scripts is added before the user grants it. Approval 3 covers these three entries only, not any other script, dependency or configuration change.
+
+**Local-only acceptance of the scan gate and the guards (task 17.1), a Local_Safety_Test (Requirements 24.21 and 24.24).** The remote runner is never started to test itself. The procedure is a one-time local acceptance run, recorded in the task notes. It is not part of `npm test`, the default Vitest suite, any script entry, any script that starts the remote Supabase runner, or any remote setup or global setup. It runs once from a throwaway test file and a throwaway Vitest configuration in a temporary directory outside the repository, started with `vitest run`, `--root` and `--config` pointing at that directory (node environment, no `globalSetup`, no `setupFiles`, never `vitest.config.ts` or `vitest.supabase.config.ts`, and no `package.json` script). Both files are removed afterwards. It imports the shared gate function and the guard functions and injects everything: a Scratch_Fixture as the scan input, an explicit environment map (it reads no real environment value, so a Database_URL in the real environment cannot affect it), and a fake client whose connect function is a spy. It never imports `pg`, and never starts `npm run test:supabase`, Vitest with the Supabase configuration, or the real runner with `--ignore-scripts`. Each case must be rejected before the spy's connect function is called, with no network request: (a) a violating Scratch_Fixture aborts at the gate; (b) the pre-hook-skipped case is shown by calling the gate directly with no hook involved, so the gate does not depend on the pre-hook; (c) the direct-Vitest case is shown by reading `vitest.supabase.config.ts` as data and checking that its setup entry calls the same gate function first; (d) with the scan forced to report success and a well-formed fake Database_URL in the injected map whose host does not match the fixture allowlist, the guard rejects; (e) with the scan forced to report success and the Database_URL missing, the Tier 2a guard rejects; (f) with the scan forced to report success and a fake `NAILUP_DEV_DATABASE_URL` present in the injected map, the Tier 2b guard rejects. No approval token exists (O2), so no token case is tested. Cases (d) to (f) show that each guard fails closed on its own, so the procedure is safe even if the Tier 1 scan fails to detect a violation. **Not claimed:** the end-to-end behaviour of the real runner under direct invocation or `--ignore-scripts`, and of Vitest `globalSetup`, is not verified by this procedure. It is recorded as unverified until Kiro runs the Supabase test command under an Operation_Approval that names that run. **Authorization:** the procedure is not a Remote_Operation and not a Security_Test_Suite run, so it needs no Operation_Approval and Kiro may run it under the go-ahead of task 17.1. Remote Supabase testing is different: every run is a Remote_Operation that Kiro starts only after its own explicit, operation-specific Operation_Approval in the conversation, never because a credential is available; Kiro reports the redacted result, and the user verifies the reported objects in the Dashboard on the Mac. The permanent guard tests of task 17.2 are pure-function tests with a fake client in the default Vitest suite and never start the runner either.
+
+**Direct `pg` access (Requirement 24.18).** Only `tests/supabase/support/db.ts` (the designated database-test helper) may import `pg` or construct a connection. Other test files use the helper's transaction interface. The Tier_1_Scan checks that no other file under `tests/` imports `pg`, constructs a `Client` or `Pool`, or opens a connection. This is a source-level check, and a test that builds its connection in some indirect way would escape it, so code review of `tests/supabase/` remains part of the security review. Any exception must be documented, named by exact path and approved first.
+
+**Scanner self-match (Requirement 24.14).** The scan fails on the prohibited TLS forms in `tests/`, `scripts/`, `lib/` and `proxy.ts` with no file or directory excluded. Three kinds of text could match the scan: the negative inputs of the tests, the detector patterns inside `tests/support/tier1-scan.ts`, and the guard code under `tests/supabase/support/`. All three are built at run time from harmless fragments (for example by joining parts so that the full prohibited text, such as an insecure-mode option, a verification-disabling flag, an identity-check override, a `pg` import, a connection constructor, a credential-bearing `postgres://` or `postgresql://` URL or a secret-key read from `process.env`, never appears as a literal in any source file; Requirement 24.23). Tests of the guards use an injected fake client and do not import `pg`. The only file permitted to import `pg` is `tests/supabase/support/db.ts` (Requirement 24.18), and that is part of the rule, not a scan exclusion. Three tests keep this honest: the scan passes over its own source and over `tests/supabase/support/`; each detector still detects a genuine violation supplied as a Scratch_Fixture in a scanned location; and a detector that has become empty is itself a failure. **Residual risk:** a text scan cannot see a violation that is itself built at run time, and fragment-built detectors are harder to read, so code review of those files stays part of the security review. If a narrow exclusion ever proves unavoidable, it is presented to the user separately with its exact path, rationale, residual risk and proving test, and it does not exist until the user approves it. No exclusion is proposed or approved here.
+
+**Pre-connection guards** (Requirements 21.19, 21.20, 23.10, 24.12, 24.16, 24.22, 25.7; Property 13). All seven must pass, in this order, before any connection is created. A failure or a missing input aborts (fail closed). The connection (step 8) and the post-connection verification (steps 9 and 10) follow the list and are not pre-connection guards.
+
+1. Run the shared Tier 1 scan in-process and abort on any violation.
+2. Abort if `NODE_TLS_REJECT_UNAUTHORIZED` is `0`.
+3. **Reject `PGSSL*` (Requirement 24.16).** Abort if any environment variable whose name begins with `PGSSL` is set. This blanket rule is a deliberately conservative policy that avoids unknown environment-based TLS overrides. It does not claim that every such variable is insecure, and it is not weakened without an explicit user decision.
+4. Abort unless the Approved_Project_Allowlist fixture is present, well formed, non-empty and has a nail-up-dev entry. No approval reminder token is used (OD-26, O2). The explicit, operation-specific approval in the conversation is the authorization control. The allowlist fixture holds the project reference supplied by the user at gate G5. It is not invented here.
+5. **Parse the supplied Database_URL before any client is created (Requirements 24.16, 24.20).** Abort if it is missing or cannot be parsed as a PostgreSQL connection URL (a missing URL aborts here whatever the scan reported). Then abort unless the Database_URL host and the Supabase URL host each match an allowlist entry for nail-up-dev exactly. The host match sits here, and not in step 4, only because it needs the parsed host.
+6. **Validate the TLS configuration (Requirements 24.13, 24.16, 24.20).** (a) Abort if the URL names an explicitly disabled TLS mode (for example `sslmode=disable`, a libpq-documented value). (b) Abort if it carries any TLS-related option that is not on the verified list. (c) Abort if the effective TLS configuration cannot be established. (d) Build the harness's own explicit TLS options, which verify the certificate chain and the hostname with nothing weakened, and apply them without altering the supplied URL. This is the one step that constructs them (Requirement 24.22, step 6). The **verified list is empty until the implementation-time review of the installed `pg` version confirms its behaviour**. The harness never silently replaces or weakens the supplied TLS configuration, because that would hide an insecure setting. Its own explicit options must verify the certificate chain and the hostname, with no `rejectUnauthorized: false` and no `checkServerIdentity` override that disables or weakens hostname verification. **Implementation-time verification items (unverified here, nothing assumed):** how `pg` and its connection-string parser parse the URL; how TLS options in the URL and in explicit options take precedence; which options verify the certificate chain; how hostname verification is done and what weakens it; whether a value such as `no-verify` or `require` exists or what it does; whether `PGSSL*` variables are read; and which post-connect inspection the client supports. Until they are verified, anything outside "no TLS-related option in the URL" fails closed. The URL and its credentials are never logged or printed.
+7. **Remaining pre-connection checks; fail closed.** If the allowlist fixture is absent, empty, malformed, unreadable or has no entry for nail-up-dev, or if either host is missing, malformed or different from an entry, the guard aborts. There is no default entry, no fallback, no wildcard and no permissive mode (Requirement 21.19). Any other unexpected condition aborts. The URL and password are never printed or logged at any step.
+
+**Connection (step 8).** Only after steps 1 to 7 have all passed does the harness establish the connection.
+
+**Tier 2b guards (separate anonymous Data API configuration, O5).** Tier 2b runs under its own Vitest configuration and needs no Database_URL. Before any request, all of these must pass, each failing closed: (1) the shared Tier_1_Scan; (2) `NODE_TLS_REJECT_UNAUTHORIZED` is not `0`; (3) the Approved_Project_Allowlist fixture is present, well formed, non-empty and has a nail-up-dev entry; (4) the Supabase URL host exactly equals the allowlisted API host; (5) the Publishable_Key is present; (6) `NAILUP_DEV_DATABASE_URL` is **not** set (Requirement 24.24). The Tier 2b process reads only the two `NEXT_PUBLIC_` values in-process and prints neither; Kiro does not read `.env`, and `vitest.config.ts` is not changed (O9). The exact configuration name, file pattern and loading method are decided in Task 17.1, and its script needs its own approval separate from Approval 3 (O8). Each Tier 2b run is a Remote_Operation and needs its own Operation_Approval.
+
+**Post-connection verification (steps 9 and 10; not a pre-connection guard; Requirement 24.19).** After the connection is opened and before any test statement, obtain evidence that the established connection is encrypted and that its certificate was authorized. Use only a mechanism the selected client documents and the implementation-time review confirms. No client API is named here, because none has been verified, and the installed `pg` driver's TLS behaviour remains **unverified** until that review is done. If the client cannot give that evidence, the harness closes the connection, runs no test statement and fails closed. A harness test must not pass merely because a TLS option was supplied: task 17.2 requires evidence of the effective connection state, and where the client cannot provide it, the test fails closed.
+
+**Tier 2a: database-level tests through `pg` (needs OD-24 install approval).** Each test runs in one transaction that is always rolled back, with `lock_timeout`, `statement_timeout` and `idle_in_transaction_session_timeout` set. **Rollback is the primary isolation and cleanup control** (Requirement 24.6). A statement inside such a transaction, including a `DELETE` or `UPDATE` that tests an expected denial, needs no Test_Run_Id predicate, and the transaction helper is the only place that begins and ends a transaction. A Tier 1 scan keeps `COMMIT`, `TRUNCATE`, `DROP` and autocommit out of `tests/supabase/` (Requirement 24.12). If a connection drops mid-test, the server rolls the transaction back. Automated tests send no email and create no real customer account: they call no Auth API endpoint, and a synthetic `auth.users` row exists only inside a rolled-back transaction where a foreign key needs one (Requirements 24.3 and 24.15). Roles and users are simulated with `SET LOCAL ROLE anon|authenticated` and `SET LOCAL request.jwt.claims = '{...}'` with a synthetic user id. Fixtures are inserted inside the transaction. Covered: RLS visibility, grants versus the matrix, CHECK constraints, status transitions (exhaustive over all pairs), triggers, `private.is_admin()` including after the registry row is deleted, the `usage` grant interaction (Requirement 11.11), delete restrictions, catalog audits (RLS on every table, every foreign key indexed, `private` function `search_path`, buckets and `storage.objects` policies), and policy-level Storage checks on `storage.objects` rows. Catalog queries need no transaction state and could use `db query --read-only` instead of `pg` if OD-24 is declined, but that command takes the URL as an argument and is blocked until OD-26 is decided, and the transactional tests cannot use it at all, because `db query` cannot hold a transaction across calls.
+
+`SET LOCAL ROLE` is standard Postgres. Which claims setting Supabase's `auth.uid()` and `auth.jwt()` read is **unverified**: the official RLS testing page uses `request.jwt.claim.sub`, and `request.jwt.claims` rests on a search snippet from the supabase/auth repository only (Task 2, Verification Log item 5). That the chosen claims setting is honoured on the hosted project and that the `postgres` role may `SET LOCAL ROLE` to `anon` and `authenticated` are both **unverified**. A first approved, read-only probe confirms them. The tests that need an administrator row also need a synthetic `auth.users` row, because `admin_users.user_id` references it. Whether the `postgres` role may insert into `auth.users` inside a rolled-back transaction is **unverified**. If it cannot, the administrator-dependent tests cannot run automatically, and the user decides under OD-25.
+
+**Why `pg` is necessary.** The Data API cannot read `pg_catalog`, cannot `SET ROLE`, and cannot roll back. `supabase db query` runs one statement or file per call, asks for confirmation on a hosted database, and its read-only mode rejects `SET`. The property tests need at least 100 isolated runs. Without `pg` those cannot be done safely, so OD-24 is approved in principle. It is a development dependency, never imported by application runtime code, and not installed until the user approves installation at gate G4.
+
+**Tier 2b: Data API tests with the Publishable_Key only.** Anonymous requests: private tables return permission errors or no rows, `select *` on `settings` fails, an artwork object path is not served through the public URL pattern or the authenticated download endpoint, and an anonymous upload is denied. These tests create no data and no object.
+
+- **Private schema (Requirement 21.21).** An anonymous request with the `Accept-Profile: private` header cannot call a `private` function or read a `private` table. This verifies **effective access denial**. It cannot tell whether the request was refused because the schema is not exposed or because `anon` lacks privileges. This is a Remote_Operation in the Tier 2b file of Task 31.8: Kiro runs it only after its own explicit, operation-specific Operation_Approval, reports the redacted result, and the user verifies the result in the Supabase Dashboard on the Mac. This grants no blanket permission for any operation.
+- **Exposed schemas (Requirement 21.22).** The owner separately checks, in the Dashboard on the Mac, that `private` is not among the project's exposed Data API schemas. This verifies **configuration**. Kiro does not execute it, and the result is recorded by the user. The two checks are complementary, not interchangeable: a pass of one is not evidence for the other.
+- **Listing `public-media` (Requirement 21.23).** An anonymous list request on `public-media` returns an error or no names. With no object in the bucket, an empty answer cannot distinguish denial from an empty bucket, so the real evidence is the Tier 2a policy check that `anon` has no `select` policy on `public-media` rows of `storage.objects`. No object is created to make the check stronger, and the design makes no claim about object-dependent behaviour.
+
+**Untested by automated tests (OD-25, unresolved).** These behaviours are not covered by any automated test in this spec: real signed-in sessions, `requireAdmin()` with a real session, signed Storage URLs, bucket size and MIME enforcement over HTTP, uploading an object, and downloading an existing object. Simulated-role tests run as a database role with simulated claims. They show how the policies behave for that simulation. They do **not** prove real-session behaviour, and no document may say they do. The safer manual alternative stays available: the owner validates these behaviours by hand in the Supabase Dashboard on the Mac, for example with the Dashboard's Storage tools and an owner-created test account, and records the outcome. OD-25 stays open, and this pass adds no test credential, no test-user provisioning, no authenticated Storage upload test and no new gate.
+
+**Isolation and cleanup (Requirement 24).** Rolled-back transactions are the primary cleanup mechanism for every database test that this spec defines. Each Test_Run has a Test_Run_Id used in every inserted text value. Because every test rolls back, nothing should persist. After the run, a read-only check looks for the Test_Run_Id in text columns of the business tables and fails if it finds any. A statement inside a rolled-back transaction, including a `DELETE` or `UPDATE` that tests an expected denial, needs no Test_Run_Id predicate (Requirement 24.6). A Test_Run_Id predicate is required only for a test that intentionally persists isolated records outside a rolled-back transaction, and this spec defines no such test. If a future approved test persists records, it may remove only the records that carry its own Test_Run_Id. No test performs broad or unrelated cleanup, and `COMMIT`, `TRUNCATE`, `DROP` and autocommit stay forbidden in `tests/supabase/`. Sequences are not used by these tables, so rolled-back inserts consume nothing that matters. The dev project is shared with the user's development data, so tests never assume empty tables.
+
+**Limits of Tier 2.** Dev_Database proves behaviour of the hosted Postgres and Storage for nail-up-dev only. It does not prove production, and no production project exists in this spec. The remote tests send real requests, so each run is an approved operation, and a failed run still sends traffic to the project.
+
+## Deployment and environment considerations
+
+- Public pages stay static. The proxy does not run on them, and the Public_Client reads no cookies.
+- Vercel needs `NEXT_PUBLIC_SUPABASE_URL` and the Publishable_Key variable for builds only once pages read Supabase. Until then the build needs neither. No secret and no Database_URL goes to Vercel.
+- Next.js 16.4.6 is the installed version. The installed docs state that Middleware is now Proxy, and `proxy.ts` sits at the project root beside `app/`.
+- If the Publishable_Key leaks, the owner rotates it in the Dashboard on the Mac. If the Database_URL leaks, the owner resets the database password in the Dashboard.
+- The existing `/contact` `form-action 'none'` CSP header is unaffected.
+- **Public-page revalidation limitation.** Statically generated public pages keep the content they were built or last revalidated with. After an Administrator publishes a change, those pages can stay stale until they are rebuilt or revalidated. This spec adds no revalidation. It belongs to the feature that connects the public pages to Supabase (roadmap 6).
+
+## Deferred capabilities and known gaps
+
+**No artwork upload endpoint, and no public write path.** The foundation does not implement an artwork upload endpoint, a guest appointment request, or a contact submission handler. It provides primitives only (validator, path builder, tables, buckets, policies).
+
+**Rate limiting and abuse protection.** No public artwork upload endpoint, and no other public write endpoint, may ship without appropriate rate limiting and abuse protection (OD-22 stays deferred, and this restriction stays in force). The Consumer_Spec that adds the first public write must choose the mechanism and its store.
+
+**How a guest write could work (none is chosen).** Options for a future spec: (a) a narrowly scoped server operation that uses a privileged key, which the user has rejected for this spec and which would need its own reviewed design; (b) a `security definer` function callable by `anon`, validated and rate limited; (c) an `anon` insert policy with strict checks. Each has trade-offs for validation, spam control and file inspection. This spec chooses none and blocks nothing on the choice.
+
+**Consent cannot be enforced by the current model.** No table stores consent evidence for client-submitted artwork. A lookbook item created from an approved submission carries no consent record, so the database cannot refuse a publication that lacks consent. Requirements 15.8, 15.10 and 15.12 are therefore documentation rules in this foundation, and nothing in the database, the RLS policies or the publication design enforces consent for client-submitted artwork. OD-19(e), decided at G3, requires a future database-backed consent-record model, designed in a separately reviewed and explicitly approved artwork Consumer_Spec, and a future publication workflow must not publish client-submitted artwork without valid, verified consent evidence. A process rule or an unchecked application-only checklist is not sufficient as the long-term solution. The evidence, scope of permission, capture and verification process, database structure, enforcement mechanism and revocation handling are defined in that Consumer_Spec, and what must be recorded is a legal and business decision. The testimonials table is different: it has the `permission_record_id` and `covers_*` checks.
+
+## Dependencies (installed at exact versions; see the approval records)
+
+| Package | Type | Purpose | Status |
+|---|---|---|---|
+| `@supabase/supabase-js` | dependency | Data API, Auth, Storage client | installed at exactly `2.121.0` (`dependencies`, runtime); G4 Approval 1 (OD-20, Task 6); Publishable_Key only, no Admin_Client (OD-23) |
+| `@supabase/ssr` | dependency | Cookie-based server client and proxy helper | installed at exactly `0.12.7` (`dependencies`, runtime); G4 Approval 1 (OD-20, Task 6) |
+| `server-only` | dependency | Build-time guard against client imports | installed at exactly `0.0.1` (`dependencies`, runtime); G4 Approval 1 (OD-20, Task 6) |
+| `supabase` | devDependency | `migration new` (local), and `db push` and `migration list` only if OD-26 allows them | installed at exactly `3.8.0` (`devDependencies`, development only), with its Windows binary `@supabase/cli-windows-x64` installed as an optional dependency; G4 Approval 1 (OD-20, Task 6). Installation authorizes no remote operation: each CLI use of the Database_URL needs its own Operation_Approval under the OD-26 record (Task 7.2); `migration repair` and `db advisors` are not permitted; no `login`, `link` or `init` |
+| `pg` and its type package | devDependency | Transactional database tests and catalog inspection (OD-24) | installed at exactly `pg@8.23.1` and `@types/pg@8.23.1` (`devDependencies`, development only); G4 Approval 2 (OD-24, Task 6). Tests and scripts only, never application runtime code; only `tests/supabase/support/db.ts` may import `pg` (Req 24.18); each real database connection is a Remote_Operation that needs its own Operation_Approval |
+| `smol-toml` | devDependency | TOML semantic oracle used only by `tests/tier1-scan.test.ts` to verify the line-oriented seed check (Req 2.18); not used by production code or by the runtime scanner (`tests/support/tier1-scan.ts`) | approved and installed at exactly `1.9.1` (exact-pinned, development only; Task 14.1) |
+
+The installed versions are pinned exactly under the repository's exact-pin policy and are recorded in `package.json`, `package-lock.json` and "Verification of task 6" in `tasks.md`. The G4 installation approvals are recorded in Task 6, and `smol-toml` was approved separately for Task 14.1. Approval to install a package is not approval to perform any operation with it: every Remote_Operation, including any Supabase CLI command or `pg` connection that uses the Database_URL, still needs its own Operation_Approval (Requirement 23.2 and the OD-26 record in Task 7.2). The three package scripts of G4 Approval 3 are not approved. `package.json` also has a development-only `overrides` entry for the nested `minimatch` under `@typescript-eslint/typescript-estree`: it was already present in the Spec 03 baseline at `11.0.8`, and its increase to `11.0.10` was approved by the user under the remediation recorded in "Verification of task 6".
+
+## Official documentation consulted
+
+Checked on **2026-12-21** through Kiro's fetch tool. Content was rephrased, not copied.
+
+| Topic | URL | Used for |
+|---|---|---|
+| Server-side auth for Next.js | https://supabase.com/docs/guides/auth/server-side/nextjs | Client factories, proxy, `getClaims`, publishable key variable name, caching warning |
+| API keys | https://supabase.com/docs/guides/getting-started/api-keys | Publishable and secret keys, role mapping, legacy deprecation |
+| Securing your API | https://supabase.com/docs/guides/api/securing-your-api | Grants plus RLS, default privileges, explicit revoke |
+| Row Level Security | https://supabase.com/docs/guides/database/postgres/row-level-security | `auth.uid()` pitfalls, `user_metadata`, `(select ...)` wrapping |
+| Storage access control | https://supabase.com/docs/guides/storage/security/access-control | Policies on `storage.objects`, public versus private buckets, signed URLs |
+| Creating buckets | https://supabase.com/docs/guides/storage/buckets/creating-buckets | `insert into storage.buckets` as a supported method |
+| Generating TypeScript types | https://supabase.com/docs/guides/api/rest/generating-types | `gen types` background (older syntax) |
+| Local development and migrations | https://supabase.com/docs/guides/local-development/overview | `migration new`, `db push` background |
+| Supabase CLI reference (v3) | https://supabase.com/docs/reference/cli/supabase-db-push | `--remote=<url>`, `--dry-run`, confirmation prompts, which commands need Docker or login |
+| Connect to your database | https://supabase.com/docs/guides/database/connecting-to-postgres | Direct versus pooler strings, IPv6 and IPv4, percent-encoding |
+| Next.js Proxy (installed, v16.4.6) | `node_modules/next/dist/docs/01-app/01-getting-started/16-proxy.md` | Middleware renamed to Proxy |
+| Auth general configuration | https://supabase.com/docs/guides/auth/general-configuration | Hosted setting name "Allow new users to sign up" |
+| CLI configuration reference | https://supabase.com/docs/guides/local-development/cli/config | `auth.enable_signup`, `auth.email.enable_signup`, `auth.sms.enable_signup` names |
+| Multi-factor authentication | https://supabase.com/docs/guides/auth/auth-mfa | `aal` claim, restrictive `aal2` policy template, token staleness |
+| Storage schema design | https://supabase.com/docs/guides/storage/schema/design | `storage.buckets` columns, read-only caution |
+| Storage file limits | https://supabase.com/docs/guides/storage/uploads/file-limits | Per-bucket size limit against the project's global limit |
+| Storage permissions | https://supabase.com/docs/guides/storage/security/permissions | Policy operation needed for each Storage operation |
+| Storage helper functions | https://supabase.com/docs/guides/storage/schema/helper-functions | `storage.foldername()`, `allow_only_operation()`, `allow_any_operation()` |
+| Testing Row Level Security | https://supabase.com/docs/guides/database/postgres/testing-row-level-security | Documented pgTAP method with `set local role` and `request.jwt.claim.sub` (local stack) |
+| Database roles | https://supabase.com/docs/guides/database/postgres/roles | `postgres` role and its privileges |
+
+Task 2 (tasks.md, Verification Log) also re-read the Row Level Security, Storage access control, Creating buckets, Supabase CLI reference (v3) and Connect to your database pages on 2026-12-21.
+
+**Supplemental repository references (not official documentation).** GitHub text read or seen on 2026-12-21 through Kiro's fetch tool. These support observations only. None of it establishes a merged or released implementation.
+
+| Reference | URL | Status |
+|---|---|---|
+| supabase/supabase issue 40582 | https://github.com/supabase/supabase/issues/40582 | Read in full. An issue report, first filed as a bug and then reclassified by the reporter as a documentation clarity issue. Not an official specification |
+| supabase/cli pull request 4469 | https://github.com/supabase/cli/pull/4469 | Pull request description read. Its merged or open state was not shown by the fetched page. A description is not a verified merged or released implementation |
+| supabase/auth pull request 295 | https://github.com/supabase/auth/pull/295/files | Search snippet only. The page body was not retrieved. Not verified |
+
+**Unverified assumptions.** Each must be probed or verified before anything relies on it (Requirement 23.14). Nothing here is established fact.
+
+- The installed CLI's flags and syntax (nothing is installed).
+- Whether `db push --remote=<url>` and `gen types --remote=<url>` avoid Docker and the Management API, and whether `--dry-run` connects to the database.
+- How the CLI treats vault secrets when no `config.toml` exists.
+- Whether the hosted `postgres` role can create policies on `storage.objects`.
+- Whether it can insert into `storage.buckets` from a migration, and whether `file_size_limit` and `allowed_mime_types` are accepted in that insert.
+- Whether it can read `supabase_migrations.schema_migrations`, which Requirement 21.1 needs.
+- Whether `private` is excluded from the project's exposed Data API schemas (Requirements 21.21 and 21.22).
+- The exact Auth signup setting, and MFA enforcement in policies.
+- That `SET LOCAL ROLE` and claim simulation work on the hosted project, and that `postgres` can insert synthetic `auth.users` rows inside a rolled-back transaction.
+- Whether `pg` or the CLI inherit the Node TLS variable, and the Dashboard CA-file approach for verified TLS.
+- Whether the owner of the `is_admin()` function bypasses RLS when it reads `admin_users`.
+
+## Approved gate decision: G5 Part A and Part B
+
+The user approved this boundary and the structural split below. It is a recorded decision (see the Recorded User Decisions table in `tasks.md`), and every security restriction in this spec is unchanged. Part A authorizes no OD-26-dependent operation, Part B does not complete or replace Part A, and an open or deferred OD-26 is never approval.
+
+- **Part A (approved, task 7.1):** OD-21, the development-project part of OD-18, OD-25 and all project and environment prerequisites (nail-up-dev, no Docker, no login, no secret key), TLS environment safety, the allowlist reference, Database_URL handling, and the OD-25 test-coverage limitation. OD-25 may stay open only while the spec records what is not automatically tested (real sessions, `requireAdmin()` with a real session, signed Storage URLs, HTTP upload enforcement, downloading an existing object) and keeps the manual Dashboard validation on the Mac. Part A is complete only when each of those items is recorded in task 7's notes and the TLS variable reads as not `0`. Completing Part A authorizes no OD-26-dependent operation.
+- **Part B (approved, task 7.2):** OD-26 alone, covering Database_URL-dependent Supabase CLI operations including type generation and drift checking. It is complete only when a decision is recorded that names the approved mechanism and its security implications, covers every CLI use of the Database_URL, and states the outcome for tasks 28.1 and 28.2 (Requirement 23.16). An open or deferred OD-26 is not approval. Completing Part B does not complete Part A, and Part A does not complete Part B.
+- Tasks 6 and 17.1 depend on task 7.1 only. Every CLI task that needs the Database_URL depends on task 7.2 and names OD-26 explicitly, and each such task lists `7.2 (G5 Part B record)` in its dependency line, besides the prose bullet (see `tasks.md`). Tasks 7.1 and 7.2 have separate checkboxes and notes, so completing 7.1 never implies 7.2 and completing 7.2 never implies 7.1.
+
+### Approved G5 split: tasks 7.1 and 7.2 (applied)
+
+**Status.** Approved by the user and applied in `tasks.md`. The former task 7 is now a non-leaf heading with sub-tasks 7.1 and 7.2. Neither is complete, and no Part A confirmation has been recorded on the user's behalf.
+
+**Structure.** Task 7 is a non-leaf heading with no `Blocked by` line of its own, as tasks 8 to 14 are. Two sub-tasks were added: **7.1** and **7.2**. No existing ID was renumbered. The ID count is now 117 (115 before), the leaf entries 90 (89 before), and the number of waves is still 44 (0 to 43). Task 7.1 is in wave 1 and task 7.2 in wave 10, so every dependency on either lies in an earlier wave. **Dependency rationale:** tasks 6 and 17.1 need only the project, TLS and environment confirmations (7.1), and the CLI tasks need only the OD-26 decision (7.2). Separate checkboxes make each dependency checkable without implying the other.
+
+**Task 7.1: GATE G5 Part A: STOP. User approval required for the development project, TLS precondition, allowlist, Database_URL handling and OD-25 limitation.**
+- Blocked by: 1.
+- Description: the former task 7 bullets for the nail-up-dev project and allowlist reference, the no-Docker, no-login, no-secret-key and no-remote-reset confirmations, the TLS variable, the Database_URL handling, and the OD-25 limitation (OD-25 may be recorded as "still open" only together with the list of behaviours that no automated test covers and the statement that the manual Dashboard validation on the Mac remains required).
+- Acceptance check: the former "part A" acceptance check, carried over unchanged. The checkbox is ticked only when the Part A record is complete. Ticking it never implies 7.2.
+- Requirements: 23.1, 23.7, 23.8, 23.10, 23.11, 24.11, 25.1, 25.4.
+
+**Task 7.2: GATE G5 Part B: STOP. User decision required for OD-26 (CLI use of the Database_URL, type generation and the drift check).**
+- Blocked by: 1.
+- Description: the former OD-26 presentation, with the options as in "OD-26 option consequences" and the Dashboard-types option clearly limited to type generation. The Part B record has the six required elements (each CLI use, the argument exposure and its implications, user-typed versus Kiro-executed commands, the task 28.1 outcome, the task 28.2 drift-check mechanism stated and approved explicitly and not inferred from the type-generation outcome, and the limitations).
+- Acceptance check: the former "part B" acceptance check, carried over unchanged. "Still open", "deferred" and "decide later" are not decisions. The checkbox is ticked only when a real decision is recorded. Ticking it never implies 7.1.
+- Requirements: 20.2, 20.3, 23.15, 23.16, 25.1.
+
+**`Blocked by` changes (applied in `tasks.md`; the dependency is written `7.1 (G5 Part A record)` or `7.2 (G5 Part B record)`):**
+
+| Task | Former dependency | Applied dependency |
+|---|---|---|
+| 6 | `2, G5 Part A (7)` | `2, 7.1` |
+| 17.1 | `G4 (6), G5 Part A (7), 15` | `G4 (6), 7.1, 15` |
+| 18.1 | `16.1, 17.2` | unchanged. It does not depend on 7.2 |
+| 18.2 | `18.1, 7 (Part B record)` | `18.1, 7.2` |
+| 19.3 | `19.1, 19.2, 7 (Part B record)` | `19.1, 19.2, 7.2` |
+| 20.4 | `20.2, 20.3, 7 (Part B record)` | `20.2, 20.3, 7.2` |
+| 21.3 | `21.2, 7 (Part B record)` | `21.2, 7.2` |
+| 22.4 | `22.3, 7 (Part B record)` | `22.3, 7.2` |
+| 23.3 | `23.2, 7 (Part B record)` | `23.2, 7.2` |
+| 24.3 | `24.2, 7 (Part B record)` | `24.2, 7.2` |
+| 25.4 | `25.3, 7 (Part B record)` | `25.3, 7.2` |
+| 26.3 | `26.2, 7 (Part B record)` | `26.2, 7.2` |
+| 28.1 | `27, 7 (Part B record)` | `27, 7.2` |
+| 28.2 | `28.1, 7 (Part B record)` | `28.1, 7.2` |
+
+Other text updated by the split: the G5 gate-legend row and the G5 and "Dependency notation" gate rules in `tasks.md`, the "OD-26 in the graph" note, the "Part A record" wording in tasks 6 and 17.1, and in this design the G5 section and the OD-26 section. The coverage rows for requirements 23, 24 and 25 in this design were checked in the follow-up consistency pass: they point at design sections, not at task IDs, so the split leaves them unchanged.
+
+**Graph change (applied):** only waves 1 and 10 changed, and everything else is untouched:
+
+```json
+{ "id": 1,  "tasks": ["2", "7.1", "8.1"] }
+{ "id": 10, "tasks": ["7.2", "18.1"] }
+```
+
+Before the split, the graph had `{ "id": 1, "tasks": ["2", "7", "8.1"] }` and `{ "id": 10, "tasks": ["18.1"] }`.
+
+**Check against the actual graph.** Task 7.1 sits in wave 1, earlier than its dependants, task 6 (wave 2) and task 17.1 (wave 8). Task 7.2 sits in wave 10 and depends only on task 1 (wave 0). Its dependants are in waves 11 (18.2), 14 (19.3), 17 (20.4, 21.3, 24.3), 18 (25.4), 21 (22.4), 22 (23.3), 23 (26.3), 25 (28.1) and 26 (28.2), all later than wave 10. I found no conflict with the existing wave contents.
+
+**Why this placement helps.** If the task runner treats waves as barriers, wave 10 must finish before wave 11 starts. Tasks 6, 17.1 and 17.2 (waves 2, 8 and 9) therefore never wait for 7.2, so an undecided Part B cannot block Part A work. Task 18.1 shares wave 10 with 7.2 and does not depend on it. The first task that waits for 7.2 is 18.2 (wave 11), and every later task descends from 18.2, so an undecided Part B keeps blocking exactly the CLI-dependent chain. In the former single-task structure, task 7 sat in wave 1, so under barrier semantics an undecided Part B could hold up everything after wave 1. The user may still record the OD-26 decision at any time. The wave position only schedules when the stop-and-ask prompt appears.
+
+**Semantics.** Each checkbox represents only its own decision record. Ticking 7.1 never completes 7.2. An undecided Part B must not block Part A work, and it keeps blocking every OD-26-dependent task. The parent task 7 is ticked only when both sub-tasks are, and nothing depends on the parent.
+
+**Can the graph represent this?** Only partly. The graph lists waves, has no dependency edges, and cannot express "7.2 blocks 18.2 but not 6". The split gives each decision its own ID, checkbox and wave position, so that wave order never wrongly holds Part A work. The actual enforcement of every `Blocked by` line, including `7.1` and `7.2`, remains in the written task text and in checkbox discipline: a task whose `Blocked by` names an unticked gate must not start.
+
+## OD-26 option consequences (the design does not choose an option)
+
+This table states what each option would mean. It selects nothing. The decision record in task 7.2 (Part B record) must cover every row of the "CLI uses" column that it permits, and a use that the record does not cover stays blocked (Requirement 23.16).
+
+| Option | CLI uses of the Database_URL (`db push --dry-run`, `db push`, `migration list`, `migration repair`, `db query`, `db advisors`, `gen types`) | URL or password in a command-line argument? | User-typed versus Kiro | Task 28.1 (types) | Task 28.2 (drift check) |
+|---|---|---|---|---|---|
+| (a) The user accepts the exposure for a command that the user types in the user's own terminal on a single-user machine | Each use may be permitted one by one, each with its own Operation_Approval | **Yes**, for the life of that process, visible to other local processes and possibly stored in shell history. The record must state this and the single-user assumption | Only the user types and runs it. Kiro never executes it, and no script or wrapper passes the URL (Requirement 25.9) | Possible: the user runs `gen types` and supplies the output file, if the record permits that use | The CLI output is compared with the committed file. A comparison step that reads two local files and takes no URL is allowed. Generation stays a user-typed, individually approved command |
+| (b) A documented mechanism that avoids the exposure is found | Only the uses that the mechanism covers. The record names the mechanism, its source and what it does not cover | **No**, if the mechanism is as documented. Not verified anywhere in this spec | Same: the user runs it | Possible only if the mechanism covers `gen types`. If it does not, 28.1 stays blocked or uses option (c) | Defined for that mechanism only |
+| (c) Types are produced in the Dashboard on the Mac. **Scope: type generation only.** If selected and separately approved, it authorizes nothing else | **No CLI use of the Database_URL is permitted by this option, and it is not a substitute for any CLI migration operation.** It does not settle how a CLI command may receive the Database_URL. Migrations and the history check need (a), (b) or another recorded decision, and CLI-dependent migration tasks stay blocked unless the OD-26 record also supports them | No | The user downloads the file. This is a manual owner action and not a Remote_Operation | Possible: the downloaded file is committed with recorded provenance | Not inferred from this option: the comparison mechanism must be separately decided and approved. If it is, the downloaded file is compared with the committed file, with who, when and which project recorded. Dashboard output is not assumed identical to CLI output |
+| (d) Kiro executes approved CLI operations from the Windows development machine | Each permitted use one by one, each with its own Operation_Approval; `migration repair` NOT PERMITTED; an apply approval names the exact migration and `--yes` | **Yes**, in the argument list of the CLI process Kiro launches, while it runs, possibly visible to administrators and security software on the managed device. Never in command text, conversation output, logs or files. The credential is loaded per command from the user-managed file outside the workspace, with the mandatory pre-check and output redaction | Kiro runs it after the approval. Kiro never inspects the credential file or reveals the value. The user verifies changes in the Dashboard on the Mac | Possible: Kiro runs the approved `gen types` to a temporary file, with recorded provenance | The fresh file from an approved `gen types` run is compared locally with the committed file, taking no URL; line endings normalized to LF, byte-exact otherwise |
+| No decision, "open" or "deferred" | None | Not applicable | Not applicable | **Blocked** | **Blocked** |
+
+If the chosen option cannot support task 28.1, that task stays blocked and unchecked, and no replacement or exclusion is assumed: the user must decide whether to revise the plan (for example to accept a plan without generated types, which would also affect tasks 30.1 onward) before work continues. The drift-check mechanism for task 28.2 is never inferred from the type-generation option: it is stated, decided and approved explicitly in the OD-26 record, and without it task 28.2 stays blocked. The Dashboard SQL Editor is not treated as equivalent to `supabase db push`.
+
+## Open decisions
+
+Each decision names why it matters, a recommendation or the user's decision, and what it blocks. "Recorded" means the user decided it. The earlier decisions were made on 2026-12-21. OD-01 to OD-05 were decided at G1 (task 3) on 2026-12-22.
+
+| ID | Decision | Why it matters | Status and recommendation | Blocks |
+|---|---|---|---|---|
+| OD-01 | Administrator identity: `admin_users` table, `app_metadata` claim, or both | Defines every admin policy and revocation speed | **Recorded at G1 (task 3):** `admin_users` plus `private.is_admin()` approved, subject to Requirement 10 and the documented verification limitations | migrations 2 to 9, `requireAdmin` |
+| OD-02 | First Administrator provisioning, and signups disabled | A public signup route is forbidden | **Recorded at G1 (task 3):** the owner creates the first Administrator in the Dashboard on the Mac and inserts the first `admin_users` row in the Dashboard SQL Editor; public signups disabled; no signup or provisioning route. **Pending owner verification:** that disabling signups leaves the Email provider enabled and the first Administrator can sign in with email and password | migration 2, docs |
+| OD-03 | Administrator MFA (`aal2`) | Admin accounts reach customer data | **Recorded at G1 (task 3):** TOTP MFA required. **Enforcement mechanism not decided:** an `aal2` condition inside `is_admin()` or per-table restrictive `aal2` policies; the restrictive-policy approach is the preferred one to investigate first, not an approved implementation. Whether `auth.jwt()` inside `is_admin()` observes the caller's `aal` claim is unverified | `is_admin()` definition, possibly migrations 2 to 9 and the RLS matrix |
+| OD-04 | Administrator sign-in method | Affects the admin spec and Auth configuration | **Recorded at G1 (task 3):** email and password plus TOTP MFA approved; depends on the OD-02 Email provider verification | admin spec |
+| OD-05 | Environment variable names and the `.env.example` and `tech.md` changes | The repository uses legacy names, deprecated in early 2027 | **Recorded at G1 (task 3):** `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`; remove the `SUPABASE_SERVICE_ROLE_KEY` placeholder from `.env.example` and `tech.md` and add a `tech.md` note that no secret or service-role key is used (OD-23); no Database_URL variable. Edits made in task 12.1 | env task, factories |
+| OD-06 | Common `published` boolean versus a status enum | Matches Spec 03 schemas today | **Recorded at G2 (Task 4): approved.** Boolean `published` with the existing `published_at` behaviour; no multi-state status | migration 3 |
+| OD-07 | Testimonial review state beyond the publish action | Genuine testimonials need consent proof | **Recorded at G2 (Task 4).** 07a: no `review_status`. 07b and 07c: consent (valid permission record and `covers_text`, plus `covers_photograph` for a photograph) is required for every genuine testimonial whether or not published, and the database enforces it, matching Spec 03 (Spec 03 untouched). 07d: the identifier format `^[A-Za-z0-9._-]{1,64}$` is retained and the mapper never rewrites. 07e: image width and height are positive integers, null together or present together, including testimonial photographs, and never rounded | migration 3 |
+| OD-08 | Who creates appointments, customer accounts, and the guest write path | Decides write paths and whether a `customers` table is needed | **Recorded at G2 (Task 4): Option A.** Only Administrators create appointments, no guest write path, no `customers` table. A guest path needs its own design, security review and approval | migration 5, Consumer_Spec |
+| OD-09 | Appointment status transitions | `ASSUMPTIONS.md` fixes statuses, not transitions | **Recorded at G2 (Task 4): Option A.** The five statuses and the matrix above are decided. Terminal statuses are final but the rest of a terminal row stays editable. No time-based restriction. A same-status update is not a transition and is not rejected | migration 5 |
+| OD-10 | Database overlap constraint, single artist and chair, pending holds the slot | Prevents double booking but encodes unconfirmed rules | **Recorded at G2 (task 4): deferred to the future booking feature.** No overlap constraint, `btree_gist` or trigger in this foundation; the booking feature must provide database-enforced, concurrency-safe conflict prevention before it ships (an application pre-check may supplement but not replace it) and must first settle capacity, slot-holding statuses, pending-hold expiry, interval semantics and buffers | booking feature (Migration 5 carries no overlap constraint) |
+| OD-11 | One service per appointment, or several | Changes the schema | **Recorded at G2 (task 4): Option A approved, exactly one service per appointment** through the existing non-null `appointments.service_id`. No `appointment_services` join table or multi-service relationship is introduced in this foundation | migration 5 |
+| OD-12 | Availability model and public readability | Hours are unknown. Public read can expose reasons | Recorded at G2 (Task 4): Option 1, administrator-only availability access | migration 4 |
+| OD-13 | Artwork review and publication model and status names | Core to "never auto-published" | **Recorded at G2 (Task 4): Option B2.** Statuses `pending`, `approved`, `rejected`; transitions `pending` to `approved` or `rejected`, and `approved` or `rejected` back to `pending`; Administrators only; review metadata is the latest review only; review status never controls public visibility; an update that leaves the status unchanged is accepted as a no-op (not a transition, no transition row, `reviewed_by` and `reviewed_at` unchanged). The publication workflow and consent remain with OD-19 (G3) | migration 6 |
+| OD-14 | 8 MB as 8,388,608 or 8,000,000 bytes, signed URL lifetime, image re-encoding and EXIF stripping | Limits and privacy of location metadata | **Recorded at G3 (Task 5).** (a) 8,388,608 bytes. (b) 60 seconds, held in `SIGNED_URL_TTL_SECONDS` and not silently extended. (c) Re-encoding and EXIF stripping deferred, with no image-processing dependency; a future upload feature must decide before release | migration 6 and 9, validator |
+| OD-15 | Which settings are public | A public flag exposes the value to everyone | **Recorded at G2 (Task 4): Option A.** All settings private by default, no public key now, registry starts empty, public-read policy and column grants preserved, future Consumer_Specs register public keys | settings registry |
+| OD-16 | Whether contact messages are stored, who reads them, status names | Privacy law and the current statement that nothing is stored | **Recorded at G2 (Task 4): Option A, permit-only.** Table retained, statuses `new`, `read`, `archived` confirmed, administrator-only access, no `anon` privilege, no collection authorized and no email-only replacement; future collection needs a separately approved Consumer_Spec. Retention and deletion are decided under OD-17 (R1: no delete privilege, no retention period) | migration 7 |
+| OD-17 | Retention and deletion for messages, appointments, artwork | No period is established, so none is defined | **Recorded at G2 (Task 4), all three portions, Option 1 (R1 for contact messages).** No `delete` privilege or policy on `contact_messages` (OD-17), `appointments` (OD-17A) or `artwork_submissions` (OD-17B), including for Administrators. Existing Administrator Storage `delete` permissions are preserved unchanged and are not a deletion workflow (OD-17C). No retention period, automatic cleanup, soft deletion, anonymisation, deletion history or deletion function. Row and object deletion are independent and not coordinated. Each future Consumer_Spec must define retention, deletion rights, mechanism and privacy copy before it ships. Removal of a `public-media` object after unpublishing stays unresolved | none now; future Consumer_Specs |
+| OD-18 | Hosted environments and migration promotion | Prevents previews from touching production | **Partly recorded.** Development project: nail-up-dev, Canada Central (ca-central-1). The user states (an explicit confirmation, not verified by this spec) that it is a newly created, fresh development project with no existing table schema and no real customer data, and that it is not used as a production project. The "PRODUCTION" label on its `main` branch is, per the user, the label Supabase normally assigns to a new project's default branch. The label and the project's development purpose are separate: the label grants no permission for production use or any production operation. Production project: undecided. Vercel Preview versus production project separation: undecided. No production access is approved | deployment docs |
+| OD-19 | How an approved image becomes public, consent, private draft bucket | Client artwork may be someone else's design | **Recorded at G3 (Task 5).** (d) Explicit Administrator publication writes a separate `public-media` copy and creates the `lookbook_items` row, and the original stays in `artwork-pending`. A submission must be `approved` before it may be published, as a documented workflow rule that this foundation does not enforce, and approval is a prerequisite for the action, not a continuing condition of visibility. (e) A future database-backed consent model in a separately approved artwork Consumer_Spec; the current foundation does not enforce consent (see Deferred capabilities). (f) No separate private draft bucket | storage migration, artwork spec |
+| OD-20 | Approval to add `@supabase/supabase-js`, `@supabase/ssr`, `server-only` and `supabase` | The repository requires gates for new packages | **Recorded at G4 (Task 6), Approval 1 granted and installed:** `@supabase/supabase-js@2.121.0`, `@supabase/ssr@0.12.7` and `server-only@0.0.1` as `dependencies`, and `supabase@3.8.0` as a `devDependencies` entry (see "Verification of task 6" in `tasks.md`). Installation authorizes no remote operation: each Remote_Operation still needs its own Operation_Approval (OD-26) | install task |
+| OD-21 | Development workflow | Docker is not available and not wanted | **Recorded: APPROVED.** Remote-only against nail-up-dev, `--remote=<url>` where verified, one approved operation at a time, run by Kiro after the user's explicit, operation-specific approval, with Dashboard verification on the user's Mac. No Docker, no `login`, no `link`, no personal access token, never a remote reset, no production | all database tasks |
+| OD-22 | Rate limiting and abuse protection | Required before any public write exists | **Deferred.** No public write endpoint may ship without it | Consumer_Specs |
+| OD-23 | Secret key on Windows | A secret key bypasses RLS | **Recorded: REJECTED.** Not on Windows, not in Kiro, application code, tests or `.env.example`. Privileged provisioning is a Dashboard task on the Mac. A future privileged need needs its own reviewed design | none (designed out) |
+| OD-24 | `pg` as a development dependency | Needed for isolated RLS tests and catalog inspection | **Recorded: approved at G4 (Approval 2, Task 6) and installed at exactly `pg@8.23.1` and `@types/pg@8.23.1` as `devDependencies`** (see "Verification of task 6" in `tasks.md`). Tests and scripts only, never application runtime code; only `tests/supabase/support/db.ts` may import `pg` (Req 24.18). Each real database connection is a Remote_Operation that needs its own Operation_Approval | Tier 2a tests and the whole chain from task 17.1 |
+| OD-25 | How signed-in-session and real-Storage behaviour is verified | No secret key and no created users, so these cannot be automated | **Open, unresolved.** Untested by automation: real sessions, `requireAdmin()` with a real session, signed Storage URLs, HTTP upload enforcement, downloading an existing object. The manual Dashboard alternative on the Mac stays documented. No test credential, test user or new gate is added | final review wording |
+| OD-26 | Whether any CLI command may receive the Database_URL as a command-line argument, and how types are generated | The documented URL form exposes the password in the process argument list, and no documented safe alternative exists | **Recorded at G5 Part B (Task 7.2): option (d).** Kiro executes approved CLI operations from Windows using the user-managed external credential file (C13, C14). The URL is present in the CLI process's arguments, and that exposure is accepted, not eliminated. Permitted, each with its own Operation_Approval: `db push --dry-run`, `db push --yes` (naming the migration and `--yes`, after a matching dry run), `migration list`, `db query --read-only` (exact SQL only) and `gen types`. Not permitted: `migration repair` and `db advisors`. Task 28.1: an approved `gen types` run to a temporary file, reviewed and committed, with provenance. Task 28.2: a local comparison with LF normalization, otherwise byte-exact, with both controls. Limitations and open items are in the Task 7.2 record | tasks 18.2 onward that apply a migration, tasks 28.1 and 28.2 |
+
+## Assumptions and risks
+
+**Assumptions.**
+
+- A1: The business has one artist and takes bookings in `America/Toronto` local time. Used only to name column semantics.
+- A2: The owner is the only Administrator at launch.
+- A3: Public content volumes are small, so the per-row `is_admin()` lookup cost is negligible.
+- A4: Existing demonstration content stays in code and is never copied into the database by this spec.
+- A5: nail-up-dev holds no real customer data.
+- A6: The Windows network can reach the Dashboard's connection string, direct or through the pooler.
+
+**Risks.**
+
+| ID | Risk | Mitigation |
+|---|---|---|
+| R1 | Default grants on new `public` tables expose them to the Data API before RLS is added. | Explicit revoke and grants in each migration, enable RLS in the same file, a catalog test, and the Static_Migration_Check. |
+| R2 | RLS hides rows silently, so a bug looks like missing data rather than an error. | Row-count checks in repositories and a deny-and-allow matrix test. |
+| R3 | A secret or the Database_URL reaches the browser bundle or a runtime. | The foundation reads neither, a source scan, and a built-bundle scan with dummy values. |
+| R4 | Legacy key names are deprecated in early 2027. | OD-05. |
+| R5 | ~~No container runtime on this machine, so Tier 2 cannot run.~~ **Superseded by OD-21:** the workflow needs no container runtime. | none |
+| R6 | A Vercel Preview deployment connected to production data. | Per-environment variables and OD-18. Production is undecided and unauthorized. |
+| R7 | Public bucket objects are retrievable by URL. | Admin-only writes, unguessable keys, no customer-derived objects without the publish action (OD-19). |
+| R8 | Publishing a client's submitted design may breach another person's rights. | OD-19(e) requires valid, verified consent before any future publication. This foundation has no consent model and does not enforce it, and the gap is stated openly. |
+| R9 | `permission_record_id` is public on published testimonials. | Opaque-code pattern, documented as never holding personal details. |
+| R10 | Orphaned storage objects when a row is deleted. | Delete through the Storage API only. A cleanup job belongs to a Consumer_Spec. |
+| R11 | Disabling signups may behave differently than expected. | The owner checks the Dashboard setting. The effect of disabling signups on the Email provider remains unverified. |
+| R12 | ~~The local stack differs from the hosted platform.~~ **Superseded by R17:** there is no local stack. | none |
+| R13 | ~~Weak HTTPS checks from `NODE_TLS_REJECT_UNAUTHORIZED=0`.~~ **Superseded by R15.** | none |
+| R14 | Column-level grants make `select('*')` fail for `anon` on `settings`. | Explicit column lists and tests. |
+| R15 | **TLS verification is disabled for Node.js** (`NODE_TLS_REJECT_UNAUTHORIZED=0` in the Windows User environment, found 2026-12-21). Node HTTPS traffic, including package installs and Supabase calls, could be intercepted or tampered with. | The user removes it and restarts Kiro. Every Node remote operation, install and version check aborts while it is `0` (Requirement 23.10). It is never used for any operation. Earlier version numbers are discarded. |
+| R16 | Real local values live in `.env`. An earlier check listed non-empty values (names only) for `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `RESEND_API_KEY`, `EMAIL_FROM` and `EMAIL_BUSINESS_NOTIFICATION` in `.env.example`. The user states that `.env.example` is now sanitized and was never committed with real values. This spec has not verified that. A values leak into source control, chat, logs or a bundle would expose them. | `.env` stays Git-ignored and unread by Kiro. Task 12.1 only confirms names and empty status of `.env.example`, never values. The user decides on any rotation, starting with `RESEND_API_KEY`. |
+| R17 | Remote tests share nail-up-dev with development data and send real traffic. | Rolled-back transactions only, a Test_Run_Id, a project allowlist, serial runs, per-run approval, no destructive operation, and a no-leftover check. |
+| R18 | The Database_URL grants full database control and can leak through shell history, logs, process lists, the agent, or a file. | Session-only handling in the user's terminal, never in a file, never read by Kiro, never printed, host allowlist. |
+| R19 | Signed-in and real-Storage behaviour is not automatically tested. | Stated plainly as a limit (OD-25). Not claimed as verified. |
+| R20 | CLI behaviours are inferred from documentation, not run. | Each is tagged unverified and verified first against the installed CLI and a read-only run. |
+| R21 | Simulated-role tests may not reflect real sessions exactly, and must never be described as proving them. | A first approved probe, and the manual Dashboard validation in OD-25. |
+| R22 | A credential-bearing URL passed to a CLI command is visible in the process argument list. | OD-26 blocks every such command until the user decides. No wrapper is provided. `pg` keeps the URL in-process. |
+| R23 | A `pg` connection could be set to skip certificate validation. | Verified TLS is required, a Tier 1 scan fails on disabled verification, and the CA-file approach is marked unverified. |
+| R24 | A test bug could commit, truncate or run outside a transaction on a shared project. | The transaction helper is the only place that begins and ends a transaction, a Tier 1 scan keeps `COMMIT`, `TRUNCATE`, `DROP` and autocommit out, and a no-leftover check follows each run. |
+
+## Requirements coverage
+
+| Requirement | Design sections |
+|---|---|
+| 1 Scope and compatibility | Overview, Layering, Components, Deployment, Deferred capabilities |
+| 2 Migrations | Migration, type generation and environments (the Workflow and its "Migration sequence" cover 2.19 to 2.21), Testing strategy (seed and roles scan and configuration-file rule, 2.14 to 2.18 and 2.22) |
+| 3 Shared conventions | Data Models: Shared conventions |
+| 4 Content tables | Data Models: `services`, `lookbook_items`, `testimonials` |
+| 5 Appointments | Data Models: `appointments` |
+| 6 Availability and blocked dates | Data Models: `availability` and `blocked_dates` |
+| 7 Artwork submissions | Data Models: `artwork_submissions`, Storage design |
+| 8 Contact messages | Data Models: `contact_messages` |
+| 9 Settings | Data Models: `settings` |
+| 10 Administrator identity | Data Models: `admin_users`, Authentication |
+| 11 RLS and grants | `admin_users` grants, RLS and grant policy matrix |
+| 12 Anonymous access | RLS matrix, Storage matrix, Tier 2a and 2b |
+| 13 Authenticated customer access | RLS matrix, Authentication |
+| 14 Administrator access, unauthorized attempts | `requireAdmin`, RLS matrix, Error handling |
+| 15 Storage buckets and policies | Storage design, Deferred capabilities |
+| 16 Upload validation | Storage design: Upload validation and naming |
+| 17 Clients, environment, secrets | Client factories, Environment-variable design, boundary rules |
+| 18 Session plumbing | Session proxy |
+| 19 Data-access layer | Repositories, Result and error model |
+| 20 Generated types | Type generation (automated generation blocked, OD-26) |
+| 21 Verification | Testing strategy |
+| 22 Documentation and decisions | Official documentation, Open decisions, Assumptions and risks |
+| 23 Remote operation governance | Migration workflow (Approvals A to D, none granted by this design), Operations table, Recovery, TLS precondition, OD-26 option consequences (23.16) |
+| 24 Remote test isolation | Testing strategy: Isolation and cleanup (24.1 to 24.11), Script arrangement, local-only acceptance, direct `pg` access, scanner self-match, pre-connection guards, connection and post-connection verification (24.12 to 24.24) |
+| 25 Database_URL handling | Environment-variable design |
+
+## Correctness Properties
+
+*A property is a statement that must hold for all valid inputs. Each is implemented by one property-based test using fast-check 4.11.0 with at least 100 iterations. Behaviour that is configuration, catalog structure or Storage and RLS wiring is covered by example, integration and smoke tests above, not by properties.*
+
+### Property 1: Appointment status transitions match the reference machine
+
+*For any* ordered pair of appointment statuses (from, to), the TypeScript `canTransition("appointment", from, to)` is true if and only if the pair is in the approved transition set, and the rows of `private.status_transitions` for the appointment machine equal that set. The database side is checked exhaustively over all 25 pairs inside rolled-back transactions, which subsumes random sampling. The five same-status pairs are not transitions (OD-09): `canTransition` is false for them and the database accepts them as no-op updates that leave the status unchanged, while the 20 distinct-status pairs are accepted if and only if `canTransition` is true.
+
+**Validates: Requirements 5.6, 5.7, 5.8, 21.11**
+
+### Property 2: Artwork status transitions match the reference machine
+
+*For any* ordered pair of artwork submission statuses (from, to), `canTransition("artwork", from, to)` is true if and only if the pair is one of exactly four permitted transitions, `pending` to `approved`, `pending` to `rejected`, `approved` to `pending` or `rejected` to `pending` (OD-13, decided at G2 (Task 4), Option B2), and the rows of `private.status_transitions` for the artwork machine equal that set of four. All nine ordered pairs are specified. The four permitted transitions are accepted by the database for an Administrator and are represented in the transition table. The two direct pairs `approved` to `rejected` and `rejected` to `approved` are rejected by the database and absent from the transition table. The three same-status pairs `pending` to `pending`, `approved` to `approved` and `rejected` to `rejected` are not transitions: `canTransition("artwork", status, status)` is false for each, they are absent from the transition table, and an update that leaves the status unchanged is accepted by the database as a no-op that leaves `reviewed_by` and `reviewed_at` unchanged. The database side is checked over all 9 ordered pairs inside rolled-back transactions in an Administrator context, and the database stamps the review metadata only on the four permitted transitions. Only an Administrator can change the status.
+
+**Validates: Requirements 7.8, 7.9**
+
+### Property 3: Public readers see exactly the published rows
+
+*For any* generated set of Content_Tables rows with arbitrary `published` values and *for any* settings rows with arbitrary `is_public` values, a select by a simulated Anonymous_User and a select by a simulated Authenticated_User who is not an Administrator each return exactly the rows with `published = true` (or `is_public = true`) and no others. Each run is a rolled-back transaction. The settings rows are synthetic test rows with generated keys, so the property does not depend on any entry in the settings registry (OD-15).
+
+**Validates: Requirements 12.1, 12.2, 13.1, 21.4**
+
+### Property 4: Setting keys are accepted if and only if they match the key format
+
+*For any* string, the settings key schema accepts it if and only if it matches `^[a-z][a-z0-9_.]{0,63}$`.
+
+**Validates: Requirements 9.2**
+
+### Property 5: A zero-row write is never a success
+
+*For any* write response from the client, the repository helper returns a successful Result only when the response has no error and at least one affected row, and returns a failed Result with code `not_found` or `forbidden` when no error is present and zero rows were affected.
+
+**Validates: Requirements 14.7**
+
+### Property 6: Upload acceptance is exactly size, real type and consistency
+
+*For any* byte sequence, declared MIME type and filename, `validateUpload` accepts it if and only if its length is between 1 and 8,388,608 bytes inclusive, its leading bytes identify JPEG, PNG or WebP, and the declared MIME type and extension (when present) name that same type. Every rejection is a failed Result with code `validation`.
+
+**Validates: Requirements 16.1, 16.2, 16.3, 16.4**
+
+### Property 7: Object paths are safe and independent of the client filename
+
+*For any* client-supplied filename, submission identifier and verified type, the generated artwork path matches `submissions/{submission_id}/{uuid}.{ext}` with a lower-case hexadecimal UUID and an extension from the allowed set, and contains no character or substring of the client filename.
+
+**Validates: Requirements 16.5, 16.6**
+
+### Property 8: Configuration errors never reveal a value
+
+*For any* set of environment values (including secret-like strings) that makes validation fail, the thrown `ConfigError` message names only variable names and contains none of the supplied values.
+
+**Validates: Requirements 17.8**
+
+### Property 9: The proxy matcher selects only admin and auth paths
+
+*For any* request path, the proxy matcher matches it if and only if the path is `/admin` or `/auth`, or begins with `/admin/` or `/auth/`. No public path from `businessConfig.routes` matches.
+
+**Validates: Requirements 18.2, 18.5**
+
+### Property 10: Error mapping is total and repositories never throw for expected failures
+
+*For any* Postgres SQLSTATE code, PostgREST code, HTTP status or unknown error shape returned by the client, `mapSupabaseError` returns an `AppError` whose `code` is one of the eight allowed codes, and a repository call returns a failed Result and does not throw.
+
+**Validates: Requirements 19.4, 19.5**
+
+### Property 11: App_Error messages never contain raw error text
+
+*For any* raw database error message, detail, hint, table name or constraint name, the resulting `AppError.message` equals the fixed sentence for its code and contains none of the raw text.
+
+**Validates: Requirements 19.6**
+
+### Property 12: Mapping a valid record to a row and back returns the original
+
+*For any* valid Spec 03 Service, LookbookItem or Testimonial record that has a Supabase-backed image, mapping it to a row and back yields a record equal to the original, and mapping any valid row yields a record that the matching Spec 03 Zod schema accepts. The generator produces `permission_record_id` values in the database format `^[A-Za-z0-9._-]{1,64}$` and image dimensions that are positive integers within the database integer range (OD-07d and OD-07e). A Spec 03-valid value outside that contract is covered by a separate example test that expects a `validation` error and no rewriting.
+
+**Validates: Requirements 19.10**
+
+### Property 13: The test guards refuse every unsafe target, configuration or connection
+
+Two conditions are kept apart. **Pre-connection.** *For any* combination of repository scan result, environment values (including `NODE_TLS_REJECT_UNAUTHORIZED` and any `PGSSL*` variable), Database_URL text, allowlist contents (including absent, empty, malformed and unreadable allowlists), Supabase URL host and Database_URL host, the pre-connection guard returns "proceed" if and only if the Tier_1_Scan reports no violation, `NODE_TLS_REJECT_UNAUTHORIZED` is not `0`, no `PGSSL*` variable is set, the Database_URL parses as a PostgreSQL connection URL with no explicitly disabled TLS mode and no TLS option outside the verified list (empty until the implementation-time review), the effective TLS configuration can be established with certificate-chain and hostname verification on and nothing weakened or silently replaced, the allowlist is well formed and non-empty, and both hosts match an allowlist entry exactly. In every other case it returns "abort" before any connection is opened, with no fallback or default, and the result never contains the Database_URL or its password. The conditions are evaluated in the order of Requirement 24.22 (scan, TLS variable, `PGSSL*`, allowlist fixture, URL parse and host match, TLS configuration, remaining checks), and a missing Database_URL aborts the Tier 2a run whatever the scan reported (Requirement 24.24). No approval reminder token exists (O2). *For any* Tier 2b run, the guard rejects before any request unless the scan passes, the TLS variable is not `0`, the allowlist fixture holds a nail-up-dev entry, the Supabase URL host equals the allowlisted API host and the Publishable_Key is present, and it rejects whenever `NAILUP_DEV_DATABASE_URL` is set. **Post-connection.** *For any* evidence reported by the client after a connection is opened, the harness proceeds to run a test statement if and only if the evidence shows an encrypted connection with an authorized certificate. Missing, unavailable or negative evidence closes the connection and fails closed. The property is checked against a reference predicate and fake clients. It does not establish how the installed `pg` driver behaves, which remains unverified until the implementation-time review.
+
+**Validates: Requirements 21.19, 21.20, 23.10, 24.13, 24.16, 24.19, 24.22, 25.6, 25.7**

@@ -1,0 +1,144 @@
+{
+  "pbtResults": {},
+  "executionHistory": {
+    "1. Baseline inspection and Baseline Record": [
+      {
+        "executionId": "c26de53d-bf3a-4e6f-95ba-c07decd4c30a",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1797873053900
+      },
+      {
+        "executionId": "6171272a-a5d7-4d29-b2f3-396a46ac8d4a",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1797873892702
+      }
+    ],
+    "2. Re-verify unverified official documentation": [
+      {
+        "executionId": "b6001b46-3576-4ab4-ad31-75d3677cfc6d",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1797874177983
+      },
+      {
+        "executionId": "447b0f86-019f-435b-93e5-aaf525414c7b",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1797877795290
+      }
+    ],
+    "3. GATE G1: STOP. User approval required for the security model (OD-01 to OD-05)": [
+      {
+        "executionId": "e6f3d1be-9656-40f2-9aba-7a80d55ec445",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1797922055979
+      },
+      {
+        "executionId": "e6f3d1be-9656-40f2-9aba-7a80d55ec445",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1797922075973
+      },
+      {
+        "executionId": "e6f3d1be-9656-40f2-9aba-7a80d55ec445",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1797922128759
+      }
+    ],
+    "4. GATE G2: STOP. User approval required for the data-model decisions (OD-06 to OD-13, OD-15 to OD-17)": [
+      {
+        "executionId": "d63b6fd7-46b0-4ca8-bd75-547149ecb2c3",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798013727430
+      }
+    ],
+    "5. GATE G3: STOP. User approval required for upload and publication decisions (OD-14, OD-19)": [
+      {
+        "executionId": "40e227af-0171-400d-b7f4-e62a9ab588e6",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798021870560
+      }
+    ],
+    "7.1 GATE G5 Part A: STOP. User approval required for the development project, TLS precondition, allowlist, Database_URL handling and OD-25 limitation (OD-21, OD-18 development part, OD-25)": [
+      {
+        "executionId": "e93a4317-99bf-4a9d-a739-b0ce1ed721e8",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798101402104
+      }
+    ],
+    "8.1 Create `lib/db/result.ts` and `lib/db/errors.ts`": [
+      {
+        "executionId": "78ab76e9-b0f7-4f7e-bbfd-87f8d8278ffb",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798102603568
+      },
+      {
+        "executionId": "85496259-0eb6-4e34-8901-87a203f74435",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798103208896
+      }
+    ],
+    "8.2 Write `tests/db-errors.test.ts` (examples)": [
+      {
+        "executionId": "2e6e5bf1-6f48-4d75-9445-271744a6a3f5",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798103603247
+      },
+      {
+        "executionId": "a438bddd-377d-4d59-95d6-21c437be0157",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798106020990
+      }
+    ],
+    "8.3 Write property test for Property 10": [
+      {
+        "executionId": "78f332b1-4ed1-4dbc-a0ca-8ec419f6e5d9",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798106351228
+      },
+      {
+        "executionId": "f640750e-223c-4679-8c68-3c1ea66120b6",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798106860919
+      }
+    ],
+    "8.4 Write property test for Property 11": [
+      {
+        "executionId": "63e7fffa-8985-4bce-a931-fa414cd63e50",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798107156962
+      },
+      {
+        "executionId": "519e0d56-6357-4668-b6f3-24a6e1669c7e",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798107715580
+      }
+    ],
+    "8. Result, App_Error and error mapping": [
+      {
+        "executionId": "519e0d56-6357-4668-b6f3-24a6e1669c7e",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798107715699
+      }
+    ],
+    "6. GATE G4: STOP. User approval required to install dependencies (OD-20 and OD-24)": [
+      {
+        "executionId": "5ccc4848-6e28-4984-b3e9-a69063546884",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798109431428
+      },
+      {
+        "executionId": "8a55909a-2417-4b2e-9597-1132aa30461b",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798110698128
+      },
+      {
+        "executionId": "8a55909a-2417-4b2e-9597-1132aa30461b",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798110705876
+      },
+      {
+        "executionId": "b52b0304-3015-4622-93bb-aaa1a219f6db",
+        "chatSessionId": "sess_34d5e31c-ee6b-40e9-8a8c-b31a3c183bf0",
+        "timestamp": 1798110970954
+      }
+    ]
+  }
+}

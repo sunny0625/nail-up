@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1250" width="1000" height="1250">
+<defs>
+<clipPath id="set">
+<path transform="translate(360 215) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z"/>
+<path transform="translate(640 215) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z"/>
+<path transform="translate(360 675) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z"/>
+<path transform="translate(640 675) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z"/>
+</clipPath>
+</defs>
+<rect width="1000" height="1250" fill="#e6d4ad"/>
+<path d="M120 440C300 300 420 600 560 450S800 290 880 480" fill="none" stroke="#2c211c" stroke-width="2" stroke-opacity=".22"/>
+<path d="M120 900C300 770 420 1060 560 910S780 750 880 960" fill="none" stroke="#2c211c" stroke-width="2" stroke-opacity=".22"/>
+<path transform="translate(360 215) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z" fill="#fbf6ef"/>
+<path transform="translate(640 215) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z" fill="#fbf6ef"/>
+<path transform="translate(360 675) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z" fill="#fbf6ef"/>
+<path transform="translate(640 675) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z" fill="#fbf6ef"/>
+<g clip-path="url(#set)">
+<path d="M120 440C300 300 420 600 560 450S800 290 880 480" fill="none" stroke="#2c211c" stroke-width="4" stroke-linecap="round"/>
+<path d="M120 900C300 770 420 1060 560 910S780 750 880 960" fill="none" stroke="#2c211c" stroke-width="4" stroke-linecap="round"/>
+<circle cx="660" cy="560" r="12" fill="#6b4a63"/>
+<circle cx="340" cy="1010" r="10" fill="#6b4a63"/>
+</g>
+<path transform="translate(360 215) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z" fill="none" stroke="#2c211c" stroke-width="1" stroke-opacity=".2"/>
+<path transform="translate(640 215) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z" fill="none" stroke="#2c211c" stroke-width="1" stroke-opacity=".2"/>
+<path transform="translate(360 675) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z" fill="none" stroke="#2c211c" stroke-width="1" stroke-opacity=".2"/>
+<path transform="translate(640 675) scale(1.6 1.9)" d="M-52 200V40C-52 2 52 2 52 40V200C52 226-52 226-52 200Z" fill="none" stroke="#2c211c" stroke-width="1" stroke-opacity=".2"/>
+</svg>
