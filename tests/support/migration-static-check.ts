@@ -325,13 +325,13 @@ const BODY_DDL = /\b(?:drop|grant|revoke|alter|create|merge|copy|comment|securit
 const SQL_EXECUTING_CALL = /\b(?:query_to_xml_and_xmlschema|query_to_xmlschema|query_to_xml|cursor_to_xml|dblink_exec|dblink)\s*\(/;
 /** (i)(D) */
 const METADATA = /user_metadata|raw_user_meta_data/i;
-const MARKER = /^-- nailup:approved-restricted: \S.*$/;
+const MARKER = /^-- nailup:approved-restricted: \S(?:.*\S)?$/;
 const MARKER_DROPS = new Set(["policy", "trigger", "function"]);
 const OUT_OF_SCOPE_OBJECTS =
   /^(?:function|functions|procedure|procedures|routine|routines|schema|sequence|sequences|type|domain|database|language|large object|foreign data wrapper|foreign server|tablespace|parameter)\b/;
 const SENSITIVE_GRANTEES = new Set(["anon", "authenticated", "public"]);
 const PROTECTED_ROLES = new Set(["anon", "authenticated", "public"]);
-const SELECT_INTO = new RegExp("(?<!\\binsert )(?<!\\bmerge )\\binto (?:(temporary|temp|unlogged) )?(?:table )?([a-z0-9_$.]+)");
+const SELECT_INTO = new RegExp("(?<!\\binsert )\\binto (?:(temporary|temp|unlogged) )?(?:table )?([a-z0-9_$.]+)");
 
 const MIGRATION_FILENAME = /^\d{14}_[a-z0-9]+(?:_[a-z0-9]+)*\.sql$/;
 export const APPOINTMENT_MIGRATION = /^\d{14}_appointments\.sql$/;
@@ -365,6 +365,199 @@ function rolesOf(text: string): string[] {
     .filter((g) => g !== "");
 }
 
+type RoleToken = { value: string; quoted: boolean; kind: "identifier" | "comma" | "literal" | "other" };
+
+function roleTokens(source: string, lex: SqlLexResult, statement: SqlStatement): RoleToken[] {
+  const quotedStarts = new Set(lex.quotedIdentifiers);
+  const tokens: RoleToken[] = [];
+  const isIdentifierChar = (c: string): boolean => /[A-Za-z0-9_$\u0080-\uFFFF]/.test(c);
+  const literalEnds = new Map<number, number>();
+  const escapeLiterals = new Set<number>();
+  for (const literal of lex.literals) {
+    const close = lex.code.indexOf("'", literal.index + 1);
+    if (close !== -1) literalEnds.set(literal.index, close + 1);
+    if (literal.escape) escapeLiterals.add(literal.index);
+  }
+  for (const body of lex.bodies) {
+    const delimiterLength = body.innerIndex - body.index;
+    literalEnds.set(body.index, body.innerIndex + body.inner.length + delimiterLength);
+  }
+  let i = statement.start;
+
+  while (i < statement.end) {
+    const endOfLiteral = literalEnds.get(i);
+    if (endOfLiteral !== undefined) {
+      tokens.push({ value: "", quoted: false, kind: "literal" });
+      i = endOfLiteral;
+      continue;
+    }
+    if ((source[i] === "E" || source[i] === "e") && escapeLiterals.has(i + 1)) {
+      tokens.push({ value: "", quoted: false, kind: "literal" });
+      i = literalEnds.get(i + 1) as number;
+      continue;
+    }
+    if (quotedStarts.has(i)) {
+      let value = "";
+      let end = i + 1;
+      while (end < statement.end) {
+        if (source[end] === '"') {
+          if (source[end + 1] === '"') {
+            value += '"';
+            end += 2;
+          } else {
+            end++;
+            break;
+          }
+        } else {
+          value += source[end];
+          end++;
+        }
+      }
+      tokens.push({ value: value.toLowerCase(), quoted: true, kind: "identifier" });
+      i = end;
+      continue;
+    }
+
+    const c = lex.code[i] as string;
+    if (/\s/.test(c)) {
+      i++;
+      continue;
+    }
+    if (isIdentifierChar(c)) {
+      let end = i + 1;
+      while (end < statement.end && isIdentifierChar(lex.code[end] as string)) end++;
+      tokens.push({ value: lex.code.slice(i, end).toLowerCase(), quoted: false, kind: "identifier" });
+      i = end;
+      continue;
+    }
+    tokens.push({ value: c, quoted: false, kind: c === "," ? "comma" : "other" });
+    i++;
+  }
+
+  return tokens;
+}
+
+function protectedRoleMembership(source: string, lex: SqlLexResult, statement: SqlStatement): boolean {
+  const tokens = roleTokens(source, lex, statement);
+  if (
+    tokens[0]?.quoted ||
+    tokens[0]?.value !== "create" ||
+    tokens[1]?.quoted ||
+    !["role", "user", "group"].includes(tokens[1]?.value ?? "")
+  ) {
+    return false;
+  }
+
+  const booleanAttributes = new Set([
+    "superuser", "nosuperuser", "createdb", "nocreatedb", "createrole", "nocreaterole",
+    "inherit", "noinherit", "login", "nologin", "replication", "noreplication",
+    "bypassrls", "nobypassrls",
+  ]);
+  const membershipClauseLength = (index: number): number => {
+    const token = tokens[index];
+    const next = tokens[index + 1];
+    if (!token || token.quoted || token.kind !== "identifier") return 0;
+    if (token.value === "in" && next && !next.quoted && next.kind === "identifier" && (next.value === "role" || next.value === "group")) return 2;
+    return ["role", "admin", "user"].includes(token.value) ? 1 : 0;
+  };
+  const passwordValueAt = (index: number): boolean => {
+    const value = tokens[index];
+    return value?.kind === "literal" || (!value?.quoted && value?.kind === "identifier" && value.value === "null");
+  };
+  const attributeLength = (index: number): number => {
+    const token = tokens[index];
+    if (!token || token.quoted || token.kind !== "identifier") return 0;
+    if (booleanAttributes.has(token.value)) return 1;
+    const next = tokens[index + 1];
+    if (token.value === "connection" && !next?.quoted && next?.value === "limit") {
+      let valueIndex = index + 2;
+      let sign = "";
+      if (tokens[valueIndex]?.kind === "other" && (tokens[valueIndex]?.value === "-" || tokens[valueIndex]?.value === "+")) {
+        sign = tokens[valueIndex]?.value as string;
+        valueIndex++;
+      }
+      const value = tokens[valueIndex];
+      if (!value || value.quoted || value.kind !== "identifier" || !/^\d+$/.test(value.value)) return 0;
+      const limit = Number(`${sign}${value.value}`);
+      if (!Number.isSafeInteger(limit) || limit < -1 || limit > 2147483647) return 0;
+      return valueIndex - index + 1;
+    }
+    if (token.value === "valid" && !next?.quoted && next?.value === "until" && tokens[index + 2]?.kind === "literal") return 3;
+    if (token.value === "sysid" && next && !next.quoted && next.kind === "identifier" && /^\d+$/.test(next.value) && Number(next.value) <= 2147483647) return 2;
+    if (token.value === "password" && passwordValueAt(index + 1)) return 2;
+    if (token.value === "encrypted" || token.value === "unencrypted") {
+      return next?.value === "password" && !next.quoted && passwordValueAt(index + 2) ? 3 : 0;
+    }
+    return 0;
+  };
+
+  if (!tokens[2] || tokens[2]?.kind !== "identifier") return true;
+  // CREATE USER MAPPING [IF NOT EXISTS] FOR ... is not role creation.
+  const afterMapping = tokens[3];
+  if (
+    tokens[1]?.value === "user" && !tokens[2].quoted && tokens[2].value === "mapping" &&
+    afterMapping && !afterMapping.quoted && (afterMapping.value === "for" || afterMapping.value === "if")
+  ) {
+    return false;
+  }
+  let i = 3;
+  if (!tokens[i]) return false;
+  if (!tokens[i]?.quoted && tokens[i]?.value === "with") i++;
+
+  let protectedMember = false;
+  while (i < tokens.length) {
+    const clauseLength = membershipClauseLength(i);
+    if (clauseLength > 0) {
+      let memberIndex = i + clauseLength;
+      let nextMember = true;
+      while (nextMember) {
+        const member = tokens[memberIndex];
+        if (!member || member.kind !== "identifier") return true;
+        if (PROTECTED_ROLES.has(member.value)) protectedMember = true;
+        memberIndex++;
+        if (tokens[memberIndex]?.kind === "comma") {
+          memberIndex++;
+          continue;
+        }
+        if (memberIndex >= tokens.length) {
+          nextMember = false;
+          continue;
+        }
+        if (membershipClauseLength(memberIndex) === 0 && attributeLength(memberIndex) === 0) return true;
+        nextMember = false;
+      }
+      i = memberIndex;
+      continue;
+    }
+
+    const optionLength = attributeLength(i);
+    if (optionLength === 0) return true;
+    i += optionLength;
+  }
+
+  return protectedMember;
+}
+
+/** `alter group <name> add|drop user <list>`: true when a listed member is protected or the list is malformed. */
+function protectedGroupMembers(source: string, lex: SqlLexResult, statement: SqlStatement): boolean {
+  const tokens = roleTokens(source, lex, statement);
+  const word = (index: number, value: string): boolean => !tokens[index]?.quoted && tokens[index]?.kind === "identifier" && tokens[index]?.value === value;
+  if (!word(0, "alter") || !word(1, "group") || tokens[2]?.kind !== "identifier") return false;
+  if (!(word(3, "add") || word(3, "drop")) || !word(4, "user")) return false;
+  let expectMember = true;
+  let found = false;
+  for (const token of tokens.slice(5)) {
+    if (expectMember) {
+      if (token.kind !== "identifier") return true;
+      if (PROTECTED_ROLES.has(token.value)) found = true;
+    } else if (token.kind !== "comma") {
+      return true;
+    }
+    expectMember = !expectMember;
+  }
+  return found || expectMember;
+}
+
 /** Applies the function-body rules to one body or body-like literal, recursively. */
 function checkBody(source: string, lineBase: number, report: (line: number, check: string, reason: string) => void): void {
   const lex = lexSql(source);
@@ -388,7 +581,7 @@ function checkBody(source: string, lineBase: number, report: (line: number, chec
   // Amendment M: `set session_replication_role ...` or `set_config(...)` in executable body code.
   for (const st of splitStatements(lex.code)) {
     const v = withWordLiterals(lex, st.start, st.end);
-    if (SRR_SET.test(v) || SRR_SET_CONFIG.test(v)) report(at(st.start), "session-replication-role", SRR_REASON);
+    if (SRR_SET.test(v) || hasSrrSetConfig(v)) report(at(st.start), "session-replication-role", SRR_REASON);
   }
   for (const body of lex.bodies) checkBody(body.inner, at(body.innerIndex), report);
 }
@@ -457,25 +650,106 @@ function hasNestedUidNullCheck(code: string): boolean {
  * unquoted setting names and values compare equal). Other literals stay blank.
  */
 function withWordLiterals(lex: SqlLexResult, start: number, end: number): string {
-  let out = "";
-  let pos = start;
+  const replacements: { start: number; end: number; value: string }[] = [];
   for (const lit of lex.literals) {
-    if (lit.index < start || lit.index >= end || lit.index < pos) continue;
+    if (lit.index < start || lit.index >= end || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(lit.value)) continue;
     const close = lex.code.indexOf("'", lit.index + 1);
     if (close === -1 || close >= end) continue;
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(lit.value)) continue;
-    out += lex.code.slice(pos, lit.escape ? lit.index - 1 : lit.index) + " " + lit.value + " ";
-    pos = close + 1;
+    replacements.push({
+      start: lit.escape ? lit.index - 1 : lit.index,
+      end: close + 1,
+      value: lit.value,
+    });
+  }
+  for (const body of lex.bodies) {
+    if (body.index < start || body.index >= end || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(body.inner)) continue;
+    const delimiterLength = body.innerIndex - body.index;
+    replacements.push({
+      start: body.index,
+      end: body.innerIndex + body.inner.length + delimiterLength,
+      value: body.inner,
+    });
+  }
+  replacements.sort((a, b) => a.start - b.start);
+
+  let out = "";
+  let pos = start;
+  for (const replacement of replacements) {
+    if (replacement.start < pos || replacement.end > end) continue;
+    out += lex.code.slice(pos, replacement.start) + " " + replacement.value + " ";
+    pos = replacement.end;
   }
   out += lex.code.slice(pos, end);
   return out.replace(/\s+/g, " ").trim().toLowerCase().replace(/ ?\. ?/g, ".");
 }
 
 /** Amendment M: `set [session | local] session_replication_role { = | to } replica`. */
-const SRR_SET = /\bset (?:session |local )?session_replication_role(?: ?= ?| to )replica\b/;
-/** Amendment M: `set_config('session_replication_role', 'replica', ...)`. */
-const SRR_SET_CONFIG = /\bset_config ?\( ?session_replication_role ?, ?replica ?,/;
+const SRR_SET = /\bset (?:session |local )?session_replication_role(?: ?= ?| to )(?:[a-z_][a-z0-9_$.]*(?:\s*\([^)]*\))?(?:\s+varying)?\s+)?(?:replica\b|cast\s*\(\s*replica\b)/;
 const SRR_REASON = "session_replication_role set to replica";
+
+function isMergeStatement(statement: string): boolean {
+  return (
+    /^merge\s+into\b/.test(statement) ||
+    /^with\b[\s\S]*\)\s*merge\s+into\b/.test(statement) ||
+    /^explain(?:\s+analyze|\s*\([^)]*\))?\s+merge\s+into\b/.test(statement) ||
+    /^prepare\b[\s\S]*\bas\s+merge\s+into\b/.test(statement)
+  );
+}
+
+function isSrrLiteral(expression: string, expected: string): boolean {
+  const value = expression.trim().toLowerCase();
+  const type = "[a-z_][a-z0-9_$.]*(?:\\s*\\([^)]*\\))?(?:\\s+varying)?";
+  return (
+    value === expected ||
+    new RegExp(`^${expected}\\s*::\\s*${type}(?:\\s*\\[\\])?$`).test(value) ||
+    new RegExp(`^${type}\\s+${expected}$`).test(value) ||
+    new RegExp(`^cast\\s*\\(\\s*${expected}\\s+as\\s+${type}(?:\\s*\\[\\])?\\s*\\)$`).test(value)
+  );
+}
+
+function hasSrrSetConfig(code: string): boolean {
+  const calls = /\bset_config\s*\(/g;
+  let call: RegExpExecArray | null;
+  while ((call = calls.exec(code)) !== null) {
+    let depth = 1;
+    let end = call.index + call[0].length;
+    for (; end < code.length && depth > 0; end++) {
+      if (code[end] === "(") depth++;
+      else if (code[end] === ")") depth--;
+    }
+    if (depth !== 0) continue;
+
+    const args: string[] = [];
+    let start = call.index + call[0].length;
+    let nested = 0;
+    for (let i = start; i < end - 1; i++) {
+      if (code[i] === "(") nested++;
+      else if (code[i] === ")") nested--;
+      else if (code[i] === "," && nested === 0) {
+        args.push(code.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    args.push(code.slice(start, end - 1).trim());
+
+    const named = new Map<string, string>();
+    const positional: string[] = [];
+    for (const arg of args) {
+      const namedArg = /^(setting_name|new_value|is_local)\s*(?:=>|:=)\s*([\s\S]*)$/i.exec(arg);
+      if (namedArg) named.set((namedArg[1] as string).toLowerCase(), namedArg[2] as string);
+      else positional.push(arg);
+    }
+    const setting = named.get("setting_name") ?? positional[0];
+    const value = named.get("new_value") ?? positional[1];
+    if (setting !== undefined && value !== undefined &&
+        isSrrLiteral(setting, "session_replication_role") &&
+        isSrrLiteral(value, "replica")) {
+      return true;
+    }
+    calls.lastIndex = end;
+  }
+  return false;
+}
 
 const ALTER_TABLE_TARGET = /^alter table (?:if exists )?(?:only )?([a-z0-9_$.]+)/;
 
@@ -519,7 +793,7 @@ export function checkMigrationText(fileName: string, source: string): MigrationF
   for (const index of lex.lineComments) {
     const line = lineAt(text, index);
     const raw = lines[line - 1] ?? "";
-    if ((codeLines[line - 1] ?? "").trim() === "" && raw.trimStart().startsWith("--") && MARKER.test(raw.trim())) markerLines.add(line);
+    if ((codeLines[line - 1] ?? "").trim() === "" && raw.startsWith("--") && MARKER.test(raw)) markerLines.add(line);
   }
   const usedMarkers = new Set<number>();
 
@@ -544,12 +818,12 @@ export function checkMigrationText(fileName: string, source: string): MigrationF
 
     // (i)(B) MERGE and COPY.
     // Amendment J: `merge into` anywhere in executable top-level code (with, explain, prepare).
-    if (/^merge\b/.test(s) || /\bmerge into\b/.test(s)) fail("merge-statement", "merge statement");
+    if (isMergeStatement(s)) fail("merge-statement", "merge statement");
 
     // Amendment M: session_replication_role set to replica.
     const valued = withWordLiterals(lex, st.start, st.end);
     const srrScope = /^(?:set |create (?:or replace )?(?:function|procedure)\b|alter (?:database|role|user)\b)/.test(valued);
-    if ((srrScope && SRR_SET.test(valued)) || SRR_SET_CONFIG.test(valued)) fail("session-replication-role", SRR_REASON);
+    if ((srrScope && SRR_SET.test(valued)) || hasSrrSetConfig(valued)) fail("session-replication-role", SRR_REASON);
     if (/^copy\b/.test(s)) fail("copy-statement", "copy statement");
 
     // RLS for created public tables (Req 2.7).
@@ -563,9 +837,11 @@ export function checkMigrationText(fileName: string, source: string): MigrationF
     if (alterTable && /\benable row level security\b/.test(s)) rlsEnabled.add(alterTable);
 
     // (i)(E) SELECT INTO a public table; disabling RLS or triggers on public tables.
-    if (/^(?:select|with)\b/.test(s)) {
+    if (/^(?:select|with)\b/.test(s) && !isMergeStatement(s)) {
       const into = SELECT_INTO.exec(s);
-      if (into && into[1] !== "temp" && into[1] !== "temporary" && normTable(into[2] as string).startsWith("public.")) {
+      const target = into ? (into[2] as string) : "";
+      const temporaryTarget = into?.[1] === "temp" || into?.[1] === "temporary" || /^(?:temp|temporary)\./.test(target);
+      if (into && !temporaryTarget && normTable(target).startsWith("public.")) {
         fail("select-into-public", "select ... into creates a public table");
       }
     }
@@ -710,19 +986,11 @@ export function checkMigrationText(fileName: string, source: string): MigrationF
       }
     }
     // Amendment L: membership clauses of create role, user or group.
-    const createRole = /^create (?:role|user|group) [a-z0-9_$]+/.exec(s);
-    if (createRole) {
-      const clauses = /\b(?:in role|in group|role|admin|user) ((?:[a-z0-9_$]+ ?, ?)*[a-z0-9_$]+)/g;
-      const options = s.slice(createRole[0].length);
-      let clause: RegExpExecArray | null;
-      let protectedMember = false;
-      while ((clause = clauses.exec(options)) !== null) {
-        if (rolesOf(clause[1] as string).some((r) => PROTECTED_ROLES.has(r))) protectedMember = true;
-      }
-      if (protectedMember) fail("create-role-membership", "role creation with membership involving anon, authenticated or PUBLIC");
+    if (protectedRoleMembership(text, lex, st)) {
+      fail("create-role-membership", "role creation with membership involving anon, authenticated or PUBLIC");
     }
     const alterRole = /^alter (?:role|user|group) ([a-z0-9_$]+)\b/.exec(s);
-    if (alterRole && (PROTECTED_ROLES.has(alterRole[1] as string) || alterRole[1] === "all")) {
+    if ((alterRole && (PROTECTED_ROLES.has(alterRole[1] as string) || alterRole[1] === "all")) || protectedGroupMembers(text, lex, st)) {
       fail("alter-protected-role", "alter role, user or group on a protected role");
     }
     if (/^alter default privileges\b/.test(s) && /\bgrant\b/.test(s)) {

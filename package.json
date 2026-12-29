@@ -8,7 +8,10 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "vitest --run"
+    "test": "vitest --run",
+    "check:scan": "vitest run tests/supabase-boundaries.test.ts -t \"Tier_1_Scan over the real workspace\"",
+    "pretest:supabase": "npm run check:scan",
+    "test:supabase": "vitest run --config vitest.supabase.config.ts"
   },
   "dependencies": {
     "@supabase/ssr": "0.12.7",

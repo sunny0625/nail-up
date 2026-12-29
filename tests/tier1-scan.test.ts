@@ -65,6 +65,7 @@ const SECRET_KEY = j("SUPABASE_", "SECRET_", "KEY");
 const SERVICE_ROLE_KEY = j("SUPABASE_", "SERVICE_", "ROLE_", "KEY");
 const DB_PASSWORD = j("SUPABASE_", "DB_", "PASS", "WORD");
 const DEV_DB_URL = j("NAILUP_DEV_", "DATABASE_", "URL");
+const SUPABASE_URL_ENV = j(PUBLIC, "SUPABASE_URL");
 const RESEND_KEY = j("RESEND_", "API_", "KEY");
 const TLS_VAR = j("NODE_TLS_", "REJECT_", "UNAUTHORIZED");
 const REJECT = j("reject", "Unauthorized");
@@ -82,6 +83,8 @@ const INCLUDE_ROLES = j("--include-", "ro", "les");
 const DOCKER = j("doc", "ker");
 const CLIENT_CTOR = j("Cli", "ent");
 const POOL_CTOR = j("Po", "ol");
+const PGSSL_PREFIX = j("PG", "SSL");
+const OBJECT_KEYS_PROCESS_ENV = j("Object", ".", "keys", "(", PROC_ENV, ")");
 
 const VALUE_SENTINEL = j("sentinel-", "value-", "do-not-print");
 
@@ -188,6 +191,19 @@ const checksOf = (violations: Violation[]): string[] => violations.map((v) => v.
 
 function withFile(path: string, text: string): Record<string, MemNode> {
   return { ...cleanProject(), [path]: file(text) };
+}
+
+function pgsslNamesEnumeration(): string {
+  return `const pgSslNames = ${OBJECT_KEYS_PROCESS_ENV}.filter((name) => name.toUpperCase().startsWith("${PGSSL_PREFIX}"));`;
+}
+
+function validEnvironmentBoundarySource(): string {
+  return [
+    `const databaseUrl = ${PROC_ENV}.${DEV_DB_URL};`,
+    `const supabaseUrl = ${PROC_ENV}.${SUPABASE_URL_ENV};`,
+    `const tlsOverride = ${PROC_ENV}.${TLS_VAR};`,
+    pgsslNamesEnumeration(),
+  ].join("\n");
 }
 
 function expectOnly(violations: Violation[], check: string): void {
@@ -849,6 +865,7 @@ const violationCases: Case[] = [
   ["secret-env-read", "lib/e.ts", `const k = ${PROC_ENV}.ADMIN_${j("PASS", "WORD")};`],
   ["secret-env-read", "lib/f.ts", `const k = ${PROC_ENV}.SIGNING_${j("PRIVATE_", "KEY")};`],
   ["secret-env-read", "docs/guide.md", `Use ${PROC_ENV}.${SECRET_KEY} here.`],
+  ["harness-env-access", "tests/supabase/example.ts", `const url = ${PROC_ENV}.${SUPABASE_URL_ENV};`],
   // database-url-read (app/, components/, lib/, proxy.ts)
   ["database-url-read", "lib/g.ts", `const u = ${PROC_ENV}.${j("DATABASE_", "URL")};`],
   ["database-url-read", "proxy.ts", `const u = ${PROC_ENV}[name];`],
@@ -953,6 +970,7 @@ const passCases: Case[] = [
   ["secret-env-read", "docs/prose.md", `The ${SECRET_KEY} variable is never read.`],
   ["secret-env-read", "tests/stub.test.ts", `vi.stubEnv("${PUBLIC}SUPABASE_URL", "x");`],
   ["secret-env-read", "lib/public.ts", `const u = ${PROC_ENV}.${PUBLIC}SUPABASE_URL;`],
+  ["harness-env-access", "tests/supabase/ok.ts", "export const ok = true;"],
   ["database-url-read", "tests/u.test.ts", `const u = ${PROC_ENV}.${j("DATABASE_", "URL")};`],
   ["client-non-public-env-read", "components/ok.tsx", `"${USE_CLIENT}";\nconst u = ${PROC_ENV}.${PUBLIC}SITE_URL;`],
   ["client-non-public-env-read", "lib/server.ts", `const m = ${PROC_ENV}.NODE_ENV;`],
@@ -1021,6 +1039,290 @@ describe("file detectors: genuine violations are detected (positive controls)", 
 describe("file detectors: compliant inputs pass", () => {
   it.each(passCases)("%s passes for %s", (id, path, text) => {
     expect(checksOf(scanFileText(path, text))).not.toContain(id);
+  });
+});
+
+describe("harness-env-access: the single Supabase environment boundary", () => {
+  const boundaryPath = "tests/supabase/support/environment.ts";
+
+  it("scopes the detector to the designated Supabase paths", () => {
+    const detector = FILE_DETECTORS.find((entry) => entry.id === "harness-env-access");
+    expect(detector).toBeDefined();
+    if (!detector) return;
+    for (const path of [
+      "tests/supabase/a.test.ts",
+      boundaryPath,
+      "vitest.supabase.config.ts",
+      "tests/fixtures/approved-project-allowlist.ts",
+    ]) {
+      expect(detector.appliesTo(path)).toBe(true);
+    }
+    for (const path of [
+      "tests/supabaseish/a.test.ts",
+      "vitest.config.ts",
+      "tests/fixtures/approved-project-allowlist-copy.ts",
+      "tests/fixtures/approved-project-allowlist.tsx",
+    ]) {
+      expect(detector.appliesTo(path)).toBe(false);
+    }
+    expect(detector.appliesTo("tests/supabase/a.test.tsx")).toBe(true);
+  });
+
+  it.each([
+    boundaryPath,
+    "./tests/supabase/support/environment.ts",
+    "tests\\supabase\\support\\environment.ts",
+    ".\\tests\\supabase\\support\\environment.ts",
+  ])("permits only the approved reads at the normalized boundary path %s", (path) => {
+    expect(scanFileText(path, validEnvironmentBoundarySource())).toEqual([]);
+  });
+
+  it.each([
+    "tests/supabase/support/environment-copy.ts",
+    "tests/supabase/support/environment.tsx",
+    "tests/supabase/support/sub/environment.ts",
+    "tests/supabase/supporting/environment.ts",
+    "tests\\supabase\\support\\environment-copy.ts",
+    "tests/supabase/support/../support/environment.ts",
+    "tests/Supabase/support/environment.ts",
+    "tests/supabase-other/support/environment.ts",
+    "C:\\workspace\\tests\\supabase\\support\\environment.ts",
+  ])("does not grant the secret-read exception to lookalike or sibling path %s", (path) => {
+    const findings = scanFileText(path, `${PROC_ENV}.${DEV_DB_URL};`);
+    expect(checksOf(findings)).toContain("secret-env-read");
+    if (path.replace(/\\/g, "/").startsWith("tests/supabase/")) {
+      expect(checksOf(findings)).toContain("harness-env-access");
+    } else {
+      expect(checksOf(findings)).not.toContain("harness-env-access");
+    }
+  });
+
+  it("does not exempt the approved database URL at any other path", () => {
+    const findings = scanFileText("lib/other.ts", `${PROC_ENV}.${DEV_DB_URL};`);
+    expect(checksOf(findings)).toContain("secret-env-read");
+    expect(checksOf(findings)).toContain("database-url-read");
+  });
+
+  it("rejects other secret variables at the exact boundary", () => {
+    const findings = scanFileText(
+      boundaryPath,
+      `${validEnvironmentBoundarySource()}\nconst other = ${PROC_ENV}.${SECRET_KEY};`,
+    );
+    expect(checksOf(findings)).toContain("secret-env-read");
+    expect(checksOf(findings)).toContain("harness-env-access");
+  });
+
+  it("permits a literal bracket read but not unresolved, optional, aliased or whole-object access", () => {
+    const allowedBracketRead = `${PROC_ENV}["${SUPABASE_URL_ENV}"]`;
+    expect(
+      checksOf(scanFileText(boundaryPath, `${validEnvironmentBoundarySource()}\nconst secondUrl = ${allowedBracketRead};`)),
+    ).not.toContain("harness-env-access");
+
+    const forbiddenAccesses = [
+      `${PROC_ENV}.UNAPPROVED_VALUE`,
+      `${PROC_ENV}[name]`,
+      `${PROC_ENV}?.${SUPABASE_URL_ENV}`,
+      `const { VALUE } = ${PROC_ENV};`,
+      `const env = ${PROC_ENV};\nconst value = env.${SUPABASE_URL_ENV};`,
+      `const proc = ${j("pro", "cess")};\nconst value = proc.env.${SUPABASE_URL_ENV};`,
+      `let proc;\nproc = ${j("pro", "cess")};\nconst value = proc.env.${SUPABASE_URL_ENV};`,
+      `const root = globalThis;\nconst value = root.process.env.${SUPABASE_URL_ENV};`,
+      `const { process: proc } = globalThis;\nconst value = proc.env.${SUPABASE_URL_ENV};`,
+      `const [proc] = [${j("pro", "cess")}];\nconst value = proc.env.${SUPABASE_URL_ENV};`,
+      `const whole = { ...${PROC_ENV} };`,
+      `Object.entries(${PROC_ENV});`,
+      `Object.values(${PROC_ENV});`,
+      `Object.keys(${PROC_ENV});`,
+      `import { env } from "${j("node:", "process")}";`,
+      `const proc = require("${j("pro", "cess")}");`,
+      `const value = import.meta.env.${SUPABASE_URL_ENV};`,
+      `const value = ${j("pro", "cess")}[name];`,
+      `const value = (0, ${j("pro", "cess")});`,
+      `const value = ${j("pro", "cess")}.cwd();`,
+      `const value = globalThis.process.env.${SUPABASE_URL_ENV};`,
+      `const value = globalThis?.process.env.${SUPABASE_URL_ENV};`,
+    ];
+
+    for (const access of forbiddenAccesses) {
+      const findings = scanFileText(boundaryPath, `${validEnvironmentBoundarySource()}\n${access}`);
+      expect(checksOf(findings), access).toContain("harness-env-access");
+    }
+  });
+
+  it("requires exactly one name-only, case-insensitive PGSSL prefix enumeration", () => {
+    expect(checksOf(scanFileText(boundaryPath, validEnvironmentBoundarySource()))).not.toContain("harness-env-access");
+    expect(
+      checksOf(scanFileText(boundaryPath, validEnvironmentBoundarySource().replace(pgsslNamesEnumeration(), ""))),
+    ).toContain("harness-env-access");
+    expect(
+      checksOf(
+        scanFileText(boundaryPath, `${validEnvironmentBoundarySource()}\n${pgsslNamesEnumeration()}`),
+      ),
+    ).toContain("harness-env-access");
+    const withoutEnumeration = validEnvironmentBoundarySource().replace(pgsslNamesEnumeration(), "");
+    expect(
+      checksOf(scanFileText(boundaryPath, `${withoutEnumeration}\n// ${pgsslNamesEnumeration()}`)),
+    ).toContain("harness-env-access");
+    expect(
+      checksOf(scanFileText(boundaryPath, `${withoutEnumeration}\nconst note = "${OBJECT_KEYS_PROCESS_ENV}";`)),
+    ).toContain("harness-env-access");
+    const regexLookalike = `const pattern = /${pgsslNamesEnumeration()}/;`;
+    expect(
+      checksOf(scanFileText(boundaryPath, `${withoutEnumeration}\n${regexLookalike}`)),
+    ).toContain("harness-env-access");
+    const controlFlowLookalikes = [
+      `if (condition) /${pgsslNamesEnumeration()}/.test(input);`,
+      `while (condition) /${pgsslNamesEnumeration()}/.test(input);`,
+      `for (;;) /${pgsslNamesEnumeration()}/.test(input);`,
+      `with (value) /${pgsslNamesEnumeration()}/.test(input);`,
+    ];
+    for (const lookalike of controlFlowLookalikes) {
+      expect(
+        checksOf(scanFileText(boundaryPath, `${withoutEnumeration}\n${lookalike}`)),
+        lookalike,
+      ).toContain("harness-env-access");
+    }
+
+    const blockContextLookalikes = [
+      `while (condition) {\nbreak\n/${pgsslNamesEnumeration()}/.test(input);\n}`,
+      `while (condition) {\ncontinue\n/${pgsslNamesEnumeration()}/.test(input);\n}`,
+      `debugger\n/${pgsslNamesEnumeration()}/.test(input);`,
+      `outer: while (condition) {\ncontinue outer\n/${pgsslNamesEnumeration()}/.test(input);\n}`,
+      `if (condition) {} else /${pgsslNamesEnumeration()}/.test(input);`,
+      `do /${pgsslNamesEnumeration()}/.test(input); while (condition);`,
+      `if (condition) {}\n/${pgsslNamesEnumeration()}/.test(input);`,
+      `{}\n/${pgsslNamesEnumeration()}/.test(input);`,
+      `function f() {}\n/${pgsslNamesEnumeration()}/.test(input);`,
+    ];
+    for (const lookalike of blockContextLookalikes) {
+      expect(
+        checksOf(scanFileText(boundaryPath, `${withoutEnumeration}\n${lookalike}`)),
+        lookalike,
+      ).toContain("harness-env-access");
+    }
+    // Beside a genuine enumeration, a fake after an ambiguous slash is still
+    // detected because the normal and conservative masks disagree about it.
+    expect(
+      checksOf(
+        scanFileText(
+          boundaryPath,
+          `${validEnvironmentBoundarySource()}\n{}\n/${pgsslNamesEnumeration()}/.test(input);`,
+        ),
+      ),
+    ).toContain("harness-env-access");
+
+    for (const [declaration, name] of [
+      [`const databaseUrl = ${PROC_ENV}.${DEV_DB_URL};`, DEV_DB_URL],
+      [`const supabaseUrl = ${PROC_ENV}.${SUPABASE_URL_ENV};`, SUPABASE_URL_ENV],
+      [`const tlsOverride = ${PROC_ENV}.${TLS_VAR};`, TLS_VAR],
+    ] as const) {
+      const withoutRead = validEnvironmentBoundarySource().replace(declaration, "");
+      for (const prefix of [
+        "if (condition) {} else ",
+        "do ",
+        "{}\n",
+        "if (condition) {}\n",
+        "while (condition) {\nbreak\n",
+        "while (condition) {\ncontinue\n",
+        "debugger\n",
+        "outer: while (condition) {\ncontinue outer\n",
+      ]) {
+        const fakeRead = `${prefix}/${PROC_ENV}.${name}/.test(input);`;
+        expect(
+          checksOf(scanFileText(boundaryPath, `${withoutRead}\n${fakeRead}`)),
+          fakeRead,
+        ).toContain("harness-env-access");
+      }
+    }
+
+    const permittedReads = [
+      [`const databaseUrl = ${PROC_ENV}.${DEV_DB_URL};`, DEV_DB_URL],
+      [`const supabaseUrl = ${PROC_ENV}.${SUPABASE_URL_ENV};`, SUPABASE_URL_ENV],
+      [`const tlsOverride = ${PROC_ENV}.${TLS_VAR};`, TLS_VAR],
+    ];
+    for (const [declaration, name] of permittedReads) {
+      const withoutRead = validEnvironmentBoundarySource().replace(declaration, "");
+      const fakeRead = `if (condition) /${PROC_ENV}.${name}/.test(input);`;
+      expect(
+        checksOf(scanFileText(boundaryPath, `${withoutRead}\n${fakeRead}`)),
+        name,
+      ).toContain("harness-env-access");
+    }
+
+    const divisionExpressions = [
+      "const quotient = (numerator + denominator) / divisor;",
+      "const ratio = numerator / denominator;",
+      "if (condition) numerator / denominator;",
+    ];
+    expect(
+      checksOf(scanFileText(boundaryPath, `${validEnvironmentBoundarySource()}\n${divisionExpressions.join("\n")}`)),
+    ).not.toContain("harness-env-access");
+    const withoutSupabaseUrlRead = validEnvironmentBoundarySource().replace(
+      `const supabaseUrl = ${PROC_ENV}.${SUPABASE_URL_ENV};`,
+      "",
+    );
+    const divisionWithPermittedRead = `const ratio = (numerator) / ${PROC_ENV}.${SUPABASE_URL_ENV};`;
+    expect(
+      checksOf(scanFileText(boundaryPath, `${withoutSupabaseUrlRead}\n${divisionWithPermittedRead}`)),
+    ).not.toContain("harness-env-access");
+
+    // Fail-closed documented limitation: `(a) / X / c` is genuine division, but
+    // the conservative mask treats `/ X /` as a regex, so the read is rejected.
+    expect(
+      checksOf(
+        scanFileText(
+          boundaryPath,
+          `${withoutSupabaseUrlRead}\nconst ratio = (a) / ${PROC_ENV}.${SUPABASE_URL_ENV} / c;`,
+        ),
+      ),
+    ).toContain("harness-env-access");
+
+    const nonNameEnumerations = [
+      `Object.values(${PROC_ENV});`,
+      `Object.entries(${PROC_ENV});`,
+      `const all = { ...${PROC_ENV} };`,
+      `const values = Object.keys(${PROC_ENV}).map((name) => ${PROC_ENV}[name]);`,
+    ];
+    for (const access of nonNameEnumerations) {
+      expect(
+        checksOf(scanFileText(boundaryPath, `${validEnvironmentBoundarySource()}\n${access}`)),
+        access,
+      ).toContain("harness-env-access");
+    }
+  });
+
+  it("does not treat member names spelled like keywords as statement keywords", () => {
+    const hidden = `const v = globalThis.process.env.${SUPABASE_URL_ENV};`;
+    for (const member of ["object.default", "object?.continue", "object.break", "object?.debugger", "object . else"]) {
+      // Real division on both sides must not mask the forbidden access between.
+      const source = `${validEnvironmentBoundarySource()}\nconst a = ${member} / 2; ${hidden} const b = c / 2;`;
+      expect(checksOf(scanFileText(boundaryPath, source)), member).toContain("harness-env-access");
+    }
+    // Genuine keyword statements still hide a fake regex.
+    const withoutEnumeration = validEnvironmentBoundarySource().replace(pgsslNamesEnumeration(), "");
+    for (const statement of ["break", "continue", "debugger"]) {
+      const fake = `while (condition) {\n${statement}\n/${pgsslNamesEnumeration()}/.test(input);\n}`;
+      expect(checksOf(scanFileText(boundaryPath, `${withoutEnumeration}\n${fake}`)), statement).toContain(
+        "harness-env-access",
+      );
+    }
+    expect(checksOf(scanFileText(boundaryPath, validEnvironmentBoundarySource()))).not.toContain(
+      "harness-env-access",
+    );
+  });
+
+  it("does not exempt any other scanner detector at the boundary", () => {
+    const text = [
+      validEnvironmentBoundarySource(),
+      `const tls = { ${REJECT}: ${FALSE} };`,
+      `import pg from "${PG}";`,
+      `await query("${j("COM", "MIT")}");`,
+    ].join("\n");
+    const findings = scanFileText(boundaryPath, text);
+    expect(checksOf(findings)).not.toContain("secret-env-read");
+    expect(checksOf(findings)).toContain("weakened-tls");
+    expect(checksOf(findings)).toContain("database-connection-outside-helper");
+    expect(checksOf(findings)).toContain("transaction-control-in-supabase-tests");
   });
 });
 

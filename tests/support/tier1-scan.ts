@@ -583,6 +583,398 @@ function envReadLines(text: string, test: (read: EnvRead) => boolean): number[] 
   return uniqueSorted(extractEnvReads(text).filter(test).map((r) => r.line));
 }
 
+const HARNESS_ENV_BOUNDARY_PATH = "tests/supabase/support/environment.ts";
+const HARNESS_DATABASE_URL_NAME = j("NAILUP_DEV_", "DATABASE_", "URL");
+const HARNESS_ENV_ALLOWED_NAMES = [
+  HARNESS_DATABASE_URL_NAME,
+  j("NEXT_", "PUBLIC_", "SUPABASE_", "URL"),
+  j("NODE_TLS_", "REJECT_", "UNAUTHORIZED"),
+];
+const PROCESS_NAME = j("pro", "cess");
+const NODE_PROCESS_NAME = j("node:", PROCESS_NAME);
+const PROCESS_DOT_ENV = j(PROCESS_NAME, ".", "env");
+const OBJECT_KEYS_PROCESS_ENV = j("Object", ".", "keys", "(", PROCESS_DOT_ENV, ")");
+const PGSSL_PREFIX = j("PG", "SSL");
+
+type TextRange = { start: number; end: number };
+
+function regexRanges(text: string, pattern: RegExp): TextRange[] {
+  const re = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : pattern.flags + "g");
+  const ranges: TextRange[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    ranges.push({ start: match.index, end: match.index + match[0].length });
+    if (match[0].length === 0) re.lastIndex++;
+  }
+  return ranges;
+}
+
+function blankRanges(text: string, ranges: readonly TextRange[]): string {
+  const chars = text.split("");
+  for (const { start, end } of ranges) {
+    for (let i = start; i < end; i++) if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
+  }
+  return chars.join("");
+}
+
+// Reserved words after which an expression (and so a regex literal) may begin.
+const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
+  "await", "break", "case", "continue", "debugger", "default", "delete", "do", "else", "extends", "in",
+  "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield",
+]);
+
+/**
+ * Masks comments, strings and lexically recognizable regular expressions while
+ * preserving source positions. Template interpolations remain code and are
+ * scanned. This is not a JavaScript or TypeScript parser; arbitrary runtime
+ * aliasing, evaluation, or other indirect access cannot be proven absent.
+ *
+ * `conservative` is used only to validate permitted expressions. It also masks
+ * a slash after `)`, `}`, an identifier, a number or `]` as a regex literal
+ * when a second slash follows on the same line, and a slash on a new line
+ * after such a token (ASI makes it a regex). Limitation: a genuine division
+ * such as `(a) / b / c` on one line is therefore masked, which can only make
+ * a permitted expression fail validation (fail closed), never be accepted.
+ * `keepStrings` leaves string contents visible so a whole match can be checked
+ * against regex and comment masking.
+ */
+function maskNonCode(source: string, conservative = false, keepStrings = false): string {
+  const chars = source.split("");
+  let index = 0;
+
+  function blank(start: number, end: number): void {
+    for (let i = start; i < end; i++) if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
+  }
+
+  function quoted(quote: string): void {
+    const start = index;
+    quotedScan(quote);
+    if (!keepStrings) blank(start, index);
+  }
+
+  function quotedScan(quote: string): void {
+    index++;
+    while (index < source.length) {
+      const char = source[index] as string;
+      if (char === "\\") {
+        index += Math.min(2, source.length - index);
+        continue;
+      }
+      index++;
+      if (char === quote) break;
+    }
+  }
+
+  function textBlank(start: number, end: number): void {
+    if (!keepStrings) blank(start, end);
+  }
+
+  function template(): void {
+    textBlank(index, index + 1);
+    index++;
+    while (index < source.length) {
+      const char = source[index] as string;
+      if (char === "\\") {
+        const start = index;
+        index += Math.min(2, source.length - index);
+        textBlank(start, index);
+      } else if (char === "`") {
+        textBlank(index, index + 1);
+        index++;
+        return;
+      } else if (char === "$" && source[index + 1] === "{") {
+        textBlank(index, index + 2);
+        index += 2;
+        code(true);
+      } else {
+        textBlank(index, index + 1);
+        index++;
+      }
+    }
+  }
+
+  // A regex literal cannot span lines, so an ambiguous slash with no closing
+  // slash on its line can only be a division operator.
+  function closesOnLine(): boolean {
+    for (let i = index + 1; i < source.length; i++) {
+      const c = source[i] as string;
+      if (c === "\n" || c === "\r") return false;
+      if (c === "\\") i++;
+      else if (c === "/") return true;
+    }
+    return false;
+  }
+
+  function regexCanStart(afterControlParen: boolean): boolean {
+    if (afterControlParen) return true;
+    let previous = index - 1;
+    while (previous >= 0 && /\s/.test(source[previous] as string)) previous--;
+    if (previous < 0 || /[([{,:;=!?&|+\-*%^~<>]/.test(source[previous] as string)) return true;
+    // After `)` or `}` a slash is ambiguous (control header, block end, or
+    // division). Conservative mode masks it as a regex so that nothing hidden
+    // behind an ambiguous slash can be accepted as executable source.
+    const keyword = source.slice(0, previous + 1).match(/[A-Za-z_$][\w$]*$/)?.[0];
+    if (keyword !== undefined && REGEX_PRECEDING_KEYWORDS.has(keyword)) {
+      // A property name after `.` or `?.` is not a statement keyword.
+      let before = previous - keyword.length;
+      while (before >= 0 && /\s/.test(source[before] as string)) before--;
+      if (before < 0 || source[before] !== ".") return true;
+    }
+    // Ambiguous after a value-ending token: division, a block end, or (after a
+    // line break, through ASI) the start of a regex statement.
+    if (conservative && /[)}\]\w$]/.test(source[previous] as string)) {
+      return /[\r\n]/.test(source.slice(previous + 1, index)) || closesOnLine();
+    }
+    return false;
+  }
+
+  function regularExpression(): void {
+    const start = index++;
+    let inCharacterClass = false;
+    while (index < source.length) {
+      const char = source[index] as string;
+      if (char === "\\") {
+        index += Math.min(2, source.length - index);
+      } else if (char === "\n" || char === "\r") {
+        break;
+      } else if (char === "[") {
+        inCharacterClass = true;
+        index++;
+      } else if (char === "]") {
+        inCharacterClass = false;
+        index++;
+      } else if (char === "/" && !inCharacterClass) {
+        index++;
+        while (index < source.length && /[A-Za-z]/.test(source[index] as string)) index++;
+        break;
+      } else {
+        index++;
+      }
+    }
+    blank(start, index);
+  }
+
+  function code(stopAtBrace: boolean): void {
+    let nestedBraces = 0;
+    const controlParens: boolean[] = [];
+    const controlKeywords = new Set(["catch", "for", "if", "switch", "while", "with"]);
+    // A regex literal can begin a statement immediately after a control header,
+    // unlike a division operator after an ordinary parenthesized expression.
+    let pendingControlParen = false;
+    let afterControlParen = false;
+    let lastTokenKind: "member" | "other" = "other";
+
+    while (index < source.length) {
+      const char = source[index] as string;
+      const next = source[index + 1];
+      if (char === "'" || char === '"') {
+        pendingControlParen = false;
+        afterControlParen = false;
+        lastTokenKind = "other";
+        quoted(char);
+      } else if (char === "`") {
+        pendingControlParen = false;
+        afterControlParen = false;
+        lastTokenKind = "other";
+        template();
+      } else if (char === "/" && next === "/") {
+        const start = index;
+        index += 2;
+        while (index < source.length && source[index] !== "\n") index++;
+        blank(start, index);
+      } else if (char === "/" && next === "*") {
+        const start = index;
+        index += 2;
+        while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) index++;
+        index = Math.min(source.length, index + 2);
+        blank(start, index);
+      } else if (/\s/.test(char)) {
+        index++;
+      } else if (char === "/" && regexCanStart(afterControlParen)) {
+        regularExpression();
+        pendingControlParen = false;
+        afterControlParen = false;
+        lastTokenKind = "other";
+      } else if (char === "/") {
+        index++;
+        pendingControlParen = false;
+        afterControlParen = false;
+        lastTokenKind = "other";
+      } else if (/[A-Za-z_$]/.test(char)) {
+        const start = index++;
+        while (index < source.length && /[\w$]/.test(source[index] as string)) index++;
+        const word = source.slice(start, index);
+        const forAwaitModifier: boolean = word === "await" && pendingControlParen;
+        pendingControlParen = forAwaitModifier || (controlKeywords.has(word) && lastTokenKind !== "member");
+        afterControlParen = false;
+        lastTokenKind = "other";
+      } else if (char === "(") {
+        controlParens.push(pendingControlParen);
+        pendingControlParen = false;
+        afterControlParen = false;
+        lastTokenKind = "other";
+        index++;
+      } else if (char === ")") {
+        afterControlParen = controlParens.pop() ?? false;
+        pendingControlParen = false;
+        lastTokenKind = "other";
+        index++;
+      } else if (char === "." || (char === "?" && next === ".")) {
+        pendingControlParen = false;
+        afterControlParen = false;
+        lastTokenKind = "member";
+        index += char === "?" ? 2 : 1;
+      } else if (stopAtBrace && char === "{") {
+        nestedBraces++;
+        pendingControlParen = false;
+        afterControlParen = false;
+        lastTokenKind = "other";
+        index++;
+      } else if (stopAtBrace && char === "}") {
+        if (nestedBraces === 0) {
+          blank(index, index + 1);
+          index++;
+          return;
+        }
+        nestedBraces--;
+        pendingControlParen = false;
+        afterControlParen = false;
+        lastTokenKind = "other";
+        index++;
+      } else {
+        pendingControlParen = false;
+        afterControlParen = false;
+        lastTokenKind = "other";
+        index++;
+      }
+    }
+  }
+
+  code(false);
+  return chars.join("");
+}
+
+function harnessEnvScope(path: string): boolean {
+  return (
+    isCode(path) &&
+    (under("tests/supabase")(path) ||
+      path === "vitest.supabase.config.ts" ||
+      path === "tests/fixtures/approved-project-allowlist.ts")
+  );
+}
+
+function pgsslNamesEnumerationPattern(): RegExp {
+  return new RegExp(
+    `\\b(?:const|let)\\s+${IDENT}\\s*=\\s*${escapeRegExp(OBJECT_KEYS_PROCESS_ENV)}\\.filter\\(\\s*\\(\\s*(${IDENT})\\s*\\)\\s*=>\\s*\\1\\s*\\.\\s*toUpperCase\\(\\s*\\)\\s*\\.\\s*startsWith\\(\\s*(['"])${escapeRegExp(PGSSL_PREFIX)}\\2\\s*\\)\\s*\\)\\s*;?`,
+    "g",
+  );
+}
+
+/**
+ * Rejects environment access in the Tier 2 harness, except for the exact,
+ * name-only PGSSL enumeration and literal reads in its single boundary file.
+ */
+function findHarnessEnvAccess(text: string, path: string): number[] {
+  const normalizedPath = normalizeWorkspacePath(path);
+  const isBoundary = normalizedPath === HARNESS_ENV_BOUNDARY_PATH;
+  const codeText = maskNonCode(text);
+  const violations: number[] = [];
+
+  const processModules = new Set([PROCESS_NAME, NODE_PROCESS_NAME]);
+  for (const ref of extractImports(text)) {
+    if (processModules.has(ref.specifier)) violations.push(ref.line);
+  }
+
+  const processAlias = new RegExp(
+    `(?:\\b(?:const|let|var)\\s+)?${IDENT}\\s*=\\s*${PROCESS_NAME}\\b(?!\\s*\\.)`,
+    "g",
+  );
+  const globalProcessAlias = new RegExp(
+    `(?:\\b(?:const|let|var)\\s+)?${IDENT}\\s*=\\s*(?:globalThis|global)\\s*\\.\\s*${PROCESS_NAME}\\b`,
+    "g",
+  );
+  const globalAlias = new RegExp(`(?:\\b(?:const|let|var)\\s+)?${IDENT}\\s*=\\s*globalThis\\b`, "g");
+  const destructuredProcess = new RegExp(`\\}\\s*=\\s*(?:(?:globalThis|global)\\s*\\.\\s*)?${PROCESS_NAME}\\b`, "g");
+  const destructuredGlobal = new RegExp(`\\}\\s*=\\s*(?:globalThis|global)\\b`, "g");
+  const arrayProcessAlias = new RegExp(`\\]\\s*=\\s*\\[\\s*${PROCESS_NAME}\\b`, "g");
+  for (const pattern of [
+    processAlias,
+    globalProcessAlias,
+    globalAlias,
+    destructuredProcess,
+    destructuredGlobal,
+    arrayProcessAlias,
+  ]) {
+    violations.push(...regexRanges(codeText, pattern).map(({ start }) => lineAt(codeText, start)));
+  }
+
+  const optionalEnv = new RegExp(
+    `\\b${PROCESS_NAME}\\s*\\?\\s*\\.\\s*(?:env\\b|\\[)|\\b${PROCESS_NAME}\\s*\\.\\s*env\\s*\\?\\s*(?:\\.|\\[)|\\b(?:globalThis|global)\\s*\\?\\s*\\.\\s*(?:${PROCESS_NAME}\\b|\\[)|\\bimport\\s*\\.\\s*meta\\s*\\?\\s*\\.\\s*env\\b`,
+    "g",
+  );
+  const computedProcess = new RegExp(
+    `\\b${PROCESS_NAME}\\s*(?:\\?\\s*)?\\[\\s*(?!(['"\`])env\\1\\s*\\])`,
+    "g",
+  );
+  const unresolvedGlobalProcess = new RegExp(`\\b(?:globalThis|global)\\s*\\[`, "g");
+  for (const pattern of [optionalEnv, computedProcess, unresolvedGlobalProcess]) {
+    violations.push(...regexRanges(codeText, pattern).map(({ start }) => lineAt(codeText, start)));
+  }
+
+  let remainingCode = codeText;
+  if (isBoundary) {
+    // A permitted expression must start in code under both the normal and the
+    // conservative (ambiguous-slash-as-regex) masks, so a regex literal
+    // cannot impersonate it however the surrounding slash is classified.
+    const strictCode = maskNonCode(text, true);
+    const wholeCode = maskNonCode(text, false, true);
+    const wholeStrictCode = maskNonCode(text, true, true);
+    const executableAt = (position: number): boolean =>
+      codeText[position] === text[position] && strictCode[position] === text[position];
+    // The start must be code (not a string, comment or regex) and no character
+    // of the whole match may lie in a comment or regex under either mask.
+    const executableRange = ({ start, end }: TextRange): boolean =>
+      executableAt(start) &&
+      wholeCode.slice(start, end) === text.slice(start, end) &&
+      wholeStrictCode.slice(start, end) === text.slice(start, end);
+    const enumerationPattern = new RegExp(escapeRegExp(OBJECT_KEYS_PROCESS_ENV), "g");
+    const enumerations = regexRanges(codeText, enumerationPattern);
+    const strictEnumerations = regexRanges(strictCode, enumerationPattern);
+    const validEnumerations = regexRanges(text, pgsslNamesEnumerationPattern()).filter(
+      (range) =>
+        executableRange(range) &&
+        enumerations.some((e) => e.start >= range.start && e.end <= range.end) &&
+        strictEnumerations.some((e) => e.start >= range.start && e.end <= range.end),
+    );
+    if (enumerations.length !== 1 || strictEnumerations.length !== 1 || validEnumerations.length !== 1) {
+      const location = enumerations[0]?.start ?? 0;
+      violations.push(lineAt(codeText, location));
+    } else {
+      remainingCode = blankRanges(remainingCode, validEnumerations);
+    }
+
+    const allowedReadRanges: TextRange[] = [];
+    for (const name of HARNESS_ENV_ALLOWED_NAMES) {
+      const escapedName = escapeRegExp(name);
+      const patterns = [
+        new RegExp(`(?<![\\w$.])${PROCESS_NAME}\\s*\\.\\s*env\\s*\\.\\s*${escapedName}(?![\\w$])`, "g"),
+        new RegExp(`(?<![\\w$.])${PROCESS_NAME}\\s*\\.\\s*env\\s*\\[\\s*(['"\`])${escapedName}\\1\\s*\\]`, "g"),
+      ];
+      const ranges = patterns
+        .flatMap((pattern) => regexRanges(text, pattern))
+        .filter(executableRange);
+      if (ranges.length === 0) violations.push(0);
+      allowedReadRanges.push(...ranges);
+    }
+    remainingCode = blankRanges(remainingCode, allowedReadRanges);
+  }
+
+  const processReferences = new RegExp(`\\b${PROCESS_NAME}\\b`, "g");
+  violations.push(...regexRanges(remainingCode, processReferences).map(({ start }) => lineAt(remainingCode, start)));
+  violations.push(...extractEnvReads(remainingCode).map((read) => read.line));
+  return uniqueSorted(violations);
+}
+
 const SUPABASE_PKG = j("@supa", "base/");
 
 /** Builds the file detectors. Every pattern and control is assembled at run time. */
@@ -596,8 +988,26 @@ function buildFileDetectors(): FileDetector[] {
       // that names a variable is not a read and is not matched).
       id: "secret-env-read",
       appliesTo: () => true,
-      find: (text) => envReadLines(text, (r) => r.name !== null && isSecretVariableName(r.name)),
+      find: (text, path) => {
+        const isBoundary = normalizeWorkspacePath(path) === HARNESS_ENV_BOUNDARY_PATH;
+        return envReadLines(
+          text,
+          (read) =>
+            !(isBoundary && read.name === HARNESS_DATABASE_URL_NAME) &&
+            read.name !== null &&
+            isSecretVariableName(read.name),
+        );
+      },
       control: { path: "lib/example.ts", text: `const k = ${envDot(secretName)};\n` },
+    },
+    {
+      id: "harness-env-access",
+      appliesTo: harnessEnvScope,
+      find: findHarnessEnvAccess,
+      control: {
+        path: "tests/supabase/example.ts",
+        text: `const url = ${PROC}.env.${HARNESS_ENV_ALLOWED_NAMES[1]};\n`,
+      },
     },
     {
       id: "database-url-read",
