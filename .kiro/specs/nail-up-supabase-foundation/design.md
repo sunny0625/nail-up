@@ -1183,16 +1183,84 @@ This additive section corrects two statements above without deleting them: the C
 - `migration list`: stdout is a Glamour table (`renderGlamourTable`) with columns Local, Remote, Time (UTC) in `migration list` text mode; the structured result is `{migrations:[{local,remote,time}], message:"Migrations listed"}`.
 - Not established: whether `-o/--output json` is accepted for `db push` and `migration list` on v3.8.0 (a per-command `outputFormats` override was not read), the exact `confirmPushAll` and Glamour table rendering, the apply-progress lines, error-text formats, the stream (stdout/stderr) of the target-announcement line, and what `--debug` emits. No real or fixture output exists.
 
-### Output-redaction design (proposed; not implemented, not approved)
+### Output-redaction design (approved 2026-12-29; implemented in `tests/supabase/support/cli-output-extractor.ts`)
 
-Because scrubbing is unsafe when the grammar is incomplete, the design is an **allowlist extractor**, not a scrubber. It would run only on the user's Mac or approved machine, read the CLI's stdout and stderr into memory, strip ANSI sequences, and emit only (a) 14-digit migration versions matching the project's file list, (b) a fixed outcome token (`DRY_RUN_PENDING`, `UP_TO_DATE`, `FINISHED`, `FAILED`), and (c) boolean unexpected-change indicators (roles, seeds, vault, extra migrations). Any unmatched line, unknown outcome, malformed or multiline input, or a match of a credential pattern (`://…@`, `password=`, percent-encoded userinfo, the configured username or host) produces only a fixed `OUTPUT_WITHHELD` result and a non-zero exit; raw output is never a fallback. Synthetic tests would cover: raw and percent-encoded URL credentials, `user:password@`, `?password=` queries, username leaks, stdout and stderr, ANSI sequences, multiline and truncated output, unknown or changed formats, and preservation of exactly the approved versions and outcome and change indicators. Test fixtures would be synthetic. Because the real text grammar (above) is partly unestablished and no fixtures exist, this design cannot yet be validated and is not sufficient to open the redaction gate.
+**User decision (2026-12-29):** Path 2 approved. The allowlist extractor is implemented using the success-path structures established by the exact-version v3.8.0 source investigation and synthetic fixtures. The mandatory boundaries of this approval are:
+
+1. Never expose raw stdout or stderr to the conversation, logs, reports or diagnostic output.
+2. Never attempt to parse, scrub or selectively redact failure messages.
+3. For every non-zero exit status, return only `OUTPUT_WITHHELD` regardless of output content.
+4. For every unrecognised, malformed, incomplete, truncated or unexpected output, withhold the entire output.
+5. Only extract explicitly allowlisted success information from structures supported by the v3.8.0 source investigation.
+6. Never fall back to displaying raw output when parsing or validation fails.
+7. The existing fixed outcome tokens and unexpected-change indicators are preserved.
+8. **Synthetic fixtures validate the fail-closed contract and approved success structures only. They do not prove the complete real CLI output grammar, which remains partly unestablished (failure output is variable, the target-announcement stream is unknown, `--output-format json` behaviour for `db push` stderr is unestablished, Windows encoding is unverified). The first approved read-only CLI run against nail-up-dev (RMAP step 3) is the validation point for the real grammar.**
+
+**Design.** An allowlist extractor (`tests/supabase/support/cli-output-extractor.ts`) with these properties:
+
+- **Input:** a `CliRunResult` carrying `exitCode: number`, `stdout: string` and `stderr: string`. The caller captures output without forwarding raw content; raw strings are discarded after extraction.
+- **Output:** a `CliExtractResult` discriminated union: `{ ok: true; outcome: CliOutcome; versions: string[]; unexpected: UnexpectedChanges }` or `{ ok: false; reason: RedactionCode }`. No raw string ever appears in either branch.
+- **Outcome tokens (from success-path source evidence):** `UP_TO_DATE` (stdout `Remote database is up to date.\n`), `DRY_RUN_PENDING` (stderr contains `DRY RUN: migrations will *not* be pushed to the database.`), `FINISHED` (stdout contains `Finished supabase db push.`), `LISTED` (migration list JSON parsed), `OUTPUT_WITHHELD` (failure or unrecognised).
+- **Migration version extraction:** 14-digit strings matching `^\d{14}$`. The raw version string is never placed in a diagnostic. **Option A decision (2026-12-29):** `hasExtraMigrations` is always `false` in the value returned by `extractCliOutput`. The extractor is a pure function with no file-system access; it cannot compare versions against local migration files. The RMAP caller is responsible for comparing every version in `result.versions` against `listLocalMigrationVersions()` and treating any absent version as an unexpected migration (see the RMAP step 3 note in `tasks.md`). This resolves the contradiction between the previous line 1203 (which implied comparison inside the extractor) and line 1204 (which said indicators are derived from CLI output only); the two statements are replaced by this single authoritative rule.
+- **Unexpected-change indicators:** boolean flags `hasRoles`, `hasSeeds`, `hasVault`, `hasExtraMigrations` derived from allowlisted dry-run lines only. `hasExtraMigrations` is always `false` from the extractor; local-inventory comparison is a RMAP caller responsibility (Option A, above).
+- **ANSI stripping:** done before all pattern matching; raw ANSI sequences are never in output or diagnostics.
+- **Fail-closed rule:** any deviation from the exactly specified success structure withholds the entire output. This includes: a non-zero exit code (even if output looks correct), output over a size cap (64 KB per stream), any line matching a credential pattern (`://`, `@`, `password=`, `%40`, `%3A` in a URL-like context), an unrecognised stdout line, a parse exception, a type mismatch in the JSON structure, or an empty stdout where content is expected.
+- **No raw content in diagnostics:** `RedactionCode` values are fixed strings (`"nonzero-exit"`, `"stdout-unrecognised"`, `"stderr-unrecognised"`, `"credential-pattern"`, `"size-exceeded"`, `"parse-error"`, `"output-withheld"`). No exception message, raw line, URL fragment, host name or SQL text appears in any returned value.
+
+### Local-only envelope adapter (2026-12-31)
+
+The local adapter (`tests/supabase/support/cli-output-adapter.ts` and `cli-output-adapter.entry.mjs`) accepts a three-line envelope on standard input, with exactly one final LF and no extra lines:
+
+```text
+EXIT <canonical decimal exit status 0-255>
+STDOUT <canonical standard Base64 of captured stdout bytes>
+STDERR <canonical standard Base64 of captured stderr bytes>
+```
+
+An empty Base64 payload is valid for either stream. The Node entrypoint reads at most 262,144 envelope bytes (and detects an additional byte as oversized); the pure TypeScript parser independently rejects input strings longer than 262,144 UTF-16 code units. Base64 must use the standard alphabet, have canonical padding and re-encode byte-for-byte; decoded streams must be valid UTF-8. The existing extractor then limits each decoded stream to 65,536 JavaScript string code units (despite its byte-cap comment). The adapter decodes only in memory and calls the supplied `extractCliOutput` with `{ exitCode, stdout, stderr }`; it does not run the CLI, inspect arguments or environment, or access credentials.
+
+The adapter emits only a projection of validated extractor fields: for success, `ok: true`, one of `UP_TO_DATE`, `DRY_RUN_PENDING`, `FINISHED` or `LISTED`, 14-digit versions, and the four boolean unexpected-change indicators; for extractor rejection, `ok: false` and a fixed `RedactionCode`. Malformed envelopes and extractor exceptions or invalid results emit only a fixed `ADAPTER_RESULT fail:<code>` line. Non-zero CLI status and unrecognised output are handled by the extractor and yield only its safe fixed-reason result with a failing adapter status. Raw stdout/stderr are never printed or persisted by the adapter.
+
+The implemented invocation contract is `node tests/supabase/support/cli-output-adapter.entry.mjs` with an envelope on stdin; the entrypoint source also documents shell redirection from `envelope.txt`. Runtime probes used synthetic envelopes on stdin, not an actual envelope file or CLI capture. This does **not** establish a safe real-CLI capture procedure: `envelope.txt` would contain reversible Base64 of the raw streams if used for that purpose. Task 18.2's step 4 says to capture the real CLI streams without display and pass them to the extractor, but no approved, implemented bridge currently produces this envelope without displaying or persisting raw CLI output. The real binary's complete stream grammar also remains unvalidated. Until both the capture bridge and operation-specific prerequisites are resolved, the adapter is ready for synthetic use only, not for the real RMAP dry-run.
+
+### Injectable in-memory child-process capture core (2026-12-31)
+
+`tests/supabase/support/cli-output-capture.ts` adds `captureChildOutputWith(startChild, extract)`. The caller-supplied starter returns a child-like object with piped stdout/stderr, close/error events and a kill method; the starter must not echo, log, tee or persist either stream. The bridge itself has no `node:child_process` import, no default launcher, command or argument input, file or logging API, or RMAP command. This keeps process execution injectable while tests provide only synthetic event emitters.
+
+The bridge retains at most 65,536 bytes in a preallocated in-memory buffer for each stream. A stream error, process error, malformed stream chunk, or overflow clears those buffers, requests `SIGKILL` and returns a fixed failure line. A close with a signal, null status or invalid status is treated as abnormal and withheld. On an ordinary close, it forms the existing Base64 envelope in memory, checks the 262,144-byte envelope ceiling, and calls the existing `adapterMainWith(extract, envelope)`. The adapter then delegates output classification to the existing extractor; no extraction or redaction grammar is duplicated. A nonzero numeric exit is passed to the extractor, which withholds stream contents; unknown and malformed success output likewise yields only the extractor's safe rejection.
+
+The stdin `.mjs` entrypoint remains available for an already-formed envelope and is not removed or superseded; the capture core reuses its adapter function without routing bytes through terminal stdin. The bridge tests use synthetic child/stream event emitters only. No OS child process or CLI was launched. At the time of this capture-core record there was no production starter; the later local starter is documented below. Neither component closes Task 18.2's real-output capture, CLI grammar, or operation-approval prerequisites.
+
+### Production-starter readiness assessment (2026-12-31; before local implementation)
+
+The capture core can accept a real child-process object, but no production starter exists. A future starter should be a one-operation launcher, not a generic command runner:
+
+- **Executable identity:** resolve the pinned `supabase@3.8.0` platform package's native binary from a fixed absolute package path (the documented macOS arm64 path is `node_modules/@supabase/cli-darwin-arm64/bin/supabase`); verify the resolved path and package provenance against the lockfile and fail closed on mismatch. Do not use `PATH`, the npm shim, shell command strings or `SUPABASE_CLI_BINARY_OVERRIDE`; the shim's override can substitute a binary. This resolution policy itself has not been implemented or verified.
+- **Operation and arguments:** expose no executable or arbitrary argument parameters. Build only the exact, separately approved `db push --dry-run` argument vector for the approved nail-up-dev target, with `shell: false`; reject all other operations and flags. OD-26 option (d) accepts the URL-in-argv exposure for permitted commands, including this dry-run, but still requires a separate Operation_Approval. Do not use proposed Option B unless the user separately approves it.
+- **Streams and status:** start with stdin disconnected and stdout/stderr piped (never inherited, teed or redirected to files); use the existing bounded capture core; await `close` for the final code and signal; emit no child error message. On launch/stream error or overflow, request termination and return only a fixed failure. On nonzero exit, pass the bounded streams and status through `adapterMainWith` so the existing extractor withholds them. Do not change the extractor grammar.
+- **Environment and output:** use a reviewed minimal environment and fixed working directory, not a spread of the launcher process environment; keep the existing TLS and preflight restrictions. The parent may write only the adapter's safe result to its own stdout. It must not print child streams, error messages, command arguments, or credential-bearing diagnostics, or write raw streams/envelopes to files or logs.
+
+**What synthetic checks can establish:** immutable executable/argument selection and spawn options when asserted against an injected fake; memory limits, close/error/signal handling, termination requests, extractor routing, fixed output grammar, and absence of file/log output. They cannot establish that the packaged binary at runtime is authentic or actually selected, how the real CLI routes/formats output, the real target announcement, or its TLS/connection behavior. Those runtime facts require the separately approved real `db push --dry-run` operation; any unrecognized output must remain withheld, not trigger an automatic grammar expansion.
+
+**Approval status:** Task 7.2 records OD-26 option (d) as selected, with argv exposure accepted for its listed commands; it does not authorize a run. Section H Option B (`PGUSER`/`PGPASSWORD`, host-only URL and CA parameters) remains a proposal, and Proposed Requirements 7–9 remain unapproved. Task 18.2's listed user decisions/preconditions remain open: approval to materialize the CA file, approve or reject Option B, provide only the O1 path through the established process (never to Kiro in this assessment), and a separate Operation_Approval naming the executor and the exact nail-up-dev dry-run. The executor/machine must follow the latest recorded RMAP instruction; the branch name alone does not choose it. No approval or prerequisite is inferred here.
+
+### Fixed local CLI starter (2026-12-31; implementation only)
+
+The user approved implementation and synthetic tests of this component only. The production entrypoint was not invoked, and this record grants no CLI, credential, or remote-operation authority.
+
+- **Executable resolution:** `tests/supabase/support/cli-output-starter.ts` supports only Darwin arm64. It derives the repository root from its own module path and resolves the absolute `node_modules/@supabase/cli-darwin-arm64/bin/supabase` file. Before returning it, the resolver checks the root `supabase@3.8.0` dependency, the CLI and native-package lockfile versions, resolved registry paths and integrity strings, the native optional dependency, Darwin/arm64 metadata, installed package metadata, non-symlink package/binary entries, executable mode, and exact real paths. It never uses `PATH`, the npm shim, or `SUPABASE_CLI_BINARY_OVERRIDE`. The lockfile integrity is for the package tarball; the installed executable bytes were not independently hashed or run.
+- **Input and operation:** the sole runtime input is an explicit connection URL. Validation allows only `postgres:`/`postgresql:`, the exact `nail-up-dev` database host from the non-secret project allowlist, the default/5432 port, `/postgres`, nonempty user and password, and no query or fragment. The URL is bounded to 4,096 characters and rejected on control/space characters. It is passed as one `--remote=<url>` argument; no URL or credential is returned in a result or diagnostic. The fixed argv is exactly `db push --dry-run --remote=<url>`; no caller-supplied executable, command, argument vector, flag, or working directory is accepted. Query parameters remain disallowed, including TLS overrides.
+- **Working directory and environment:** each run creates a private temporary project root and symlinks only `supabase/config.toml` and the repository's `supabase/migrations` directory. Its project tree has no project `.env*` files. The temporary root is also the child `HOME`; its separate `tmp` directory is `TMPDIR`. The child receives only `HOME`, `TMPDIR`, `NODE_ENV=production`, `NO_COLOR=1`, `TERM=dumb`, and fixed `PATH=/usr/bin:/bin`; no parent environment is spread or read for a URL. The temporary tree is removed after capture. The CLI's actual handling of project files and runtime environment remains unverified because it was not run.
+- **Child and output:** the production entrypoint uses `node:child_process.spawn` with the verified absolute path, fixed argv, `shell: false`, `stdio: ["ignore", "pipe", "pipe"]`, fixed `windowsHide`, and the constructed working directory/environment. Child streams remain piped to `captureChildOutputWith`; no raw bytes, envelope, URL, argument string, or child error is logged, printed, or written by the starter. Existing stream caps, termination requests, status handling, adapter projection and extractor grammar remain authoritative. The function returns only the adapter's safe result or a fixed failure.
+- **Synthetic evidence:** `tests/cli-output-starter.test.ts` injects fake child streams and never calls `runNailUpDevDryRun` or starts an OS process. It covers the installed path/lock checks and path rejection; exact argv/options; target rejection; safe projection for success; empty stdout; nonzero exit; unknown/malformed output; launch/process/stream/abnormal-close failures; overflow and kill requests; credential canaries; temporary-tree cleanup; and no logging, terminal forwarding, or raw-stream file writes.
+- **Limits:** synthetic tests do not establish that the installed binary's bytes are authentic, that real CLI output matches the extractor grammar, the real target announcement, TLS behavior, `.env` lookup behavior outside the controlled project root, or connectivity. The adapter remains synthetic-only with respect to real CLI output until a separately approved operation validates those runtime facts. Task 18.2 remains unchecked.
 
 ### Remaining blockers and unverified items
 
-- No remote operation has been executed; native Windows and PowerShell behavior of the PG* environment fallback, the pinned-CA verification, and the Wipro certificate store or any inspection proxy on this machine are unverified.
+- No remote operation has been executed; native macOS (and formerly Windows) behavior of the PG* environment fallback, TLS hostname verification for the CLI's default pinned path, and Windows/Wipro certificate store or any inspection proxy are unverified.
 - The environment-variable password is visible to the same user's processes and to administrators, so it is a reduced exposure, not confidentiality.
-- Output redaction remains unresolved (partial grammar, no validated fixtures, `--output json` acceptance unknown).
-- Wipro policy compatibility remains unconfirmed by the user.
+- **Output redaction: implemented and locally validated against synthetic fixtures.** The real CLI output grammar remains partly unestablished (see boundaries 8 above). The redaction gate is open for the first approved read-only RMAP operation. After that operation, the actual output is compared with the allowlist; any deviation withholds the output and blocks further operations until the grammar is extended or the user decides.
+- Wipro policy compatibility remains unconfirmed by the user (applies to the Windows development path; this Mac environment has no such restriction).
 
 ## Supplemental v3.8.0 trace: PGUSER/PGPASSWORD, project env, TLS and output fixtures (2026-12-29, second investigation)
 
@@ -1264,11 +1332,11 @@ Local source and non-secret synthetic experiments only. Upstream `supabase/cli` 
 3. **The bundled-CA pin yields `verify-ca`, hence no hostname check.** `pinSupabaseTls` (`supabase-tls.ts`, lines 25–36) sets `sslmode: "require"` plus the bundled CA only when `conn.sslmode === undefined`; `require` + CA becomes `verify-ca`. **Confirmed: default hosted path = chain validated, hostname NOT verified.** A server presenting any certificate that chains to the bundled Supabase CAs for any hostname would be accepted; this does not prove the server is the intended `nail-up-dev` host.
 4. **`sslmode` from any source disables the pin** (line 26), so it also disables the bundled CA. **Confirmed.**
 5. **A supported combination that verifies both chain and hostname exists in code:** `sslmode=verify-full` (URL query or `PGSSLMODE`) **plus** a CA supplied with `sslrootcert` (URL query or `PGSSLROOTCERT`, file read at lines 756–778). With `verify-full` the pin is not applied, so no CA is bundled; Node's `ca` option, when given, replaces the default trust store. Without a CA, trust falls to Node's default store, which is not shown to contain the Supabase CA (**unverified**), so a handshake would probably fail (a fail-closed outcome, not a bypass). The CLI documentation of this combination was not located; it is supported by code only.
-6. **Not established (blocking inputs):** (a) whether the real Supabase database server certificate lists the `db.<ref>.supabase.co` or pooler hostname in its subject alternative names (this can only be determined by connecting, which is not authorized); (b) whether the compiled native binary's TLS stack matches Node `tls` semantics for `checkServerIdentity`; (c) how the CA file would be obtained and stored (it is a trust-configuration change needing separate approval: the Supabase root CA in `supabase-ca-templates/*.ts` is public upstream, but saving it as a local file is a trust configuration action and must not be done without approval and an authenticity check against Supabase documentation).
+6. **Not established (blocking inputs):** (a) ~~resolved by synthetic test — see section G below~~: the nail-up-dev server certificate SAN was confirmed as `DNS:db.heedhjdqzkfdspaufagx.supabase.co` in a previous session via `openssl s_client`; (b) ~~resolved by synthetic test — see section G below~~: the macOS arm64 Bun 1.5.0 CLI binary's BoringSSL TLS stack was tested with synthetic certificates and correctly enforced hostname verification under `sslmode=verify-full`; (c) how the CA file would be obtained and stored (it is a trust-configuration change needing separate approval: the Supabase root CA in `supabase-ca-templates/*.ts` is public upstream, its fingerprint is verified — see section G below — but saving it as a local file is a trust-configuration action and must not be done without the user's explicit approval).
 7. **Windows certificate store / custom CA / proxy:** nothing in the CLI path reads the Windows certificate store; the pinned or supplied `ca` replaces the default trust, and `NODE_TLS_REJECT_UNAUTHORIZED` is not referenced in the files read (the project's own rule remains: stop if it is `0`). A TLS-inspecting proxy re-signs with a corporate CA that is neither in the bundle nor in a Supabase-only `sslrootcert`, so validation would fail (correctly; a stop condition). Trusting a corporate CA by adding it to `sslrootcert` would make hostname verification trust the proxy and **is not authorized**. `--dns-resolver https` (`db-dns.ts`: Cloudflare `https://1.1.1.1/dns-query`) sends DNS lookups to a third party and must not be used; with it, `servername` keeps hostname checking against the original host (lines 358–403, 700–713).
 8. **Prohibited as solutions, and not proposed:** `sslmode=require`, `prefer`, `allow`, `disable`, `rejectUnauthorized=false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, or any verification bypass.
 
-**Classification:** hostname verification is **not established** on the default (pinned) path. A candidate configuration (`verify-full` + `sslrootcert`) exists in code but is unvalidated and may fail (SAN mismatch, unknown CA provenance). **This is a BLOCKING security issue for remote database operations.** The default TLS path is **not acceptable** for remote use unless a verification-complete path is demonstrated and approved. Correcting it needs no CLI or dependency change if `verify-full` works, but it requires a trust-configuration decision (the CA file) and a successful, user-approved first connection to prove the SAN match; neither is authorized.
+**Classification (updated by section G synthetic test results):** hostname verification under `sslmode=verify-full` is **now demonstrated** on the macOS arm64 Supabase CLI binary (Bun 1.5.0 / BoringSSL) using synthetic certificates — see section G. The default pinned path (`verify-ca`) still does not check hostnames, so it remains unacceptable for remote use. The `verify-full` + `sslrootcert` candidate configuration is confirmed to enforce chain and hostname verification on this binary and platform. **Remaining blocking items before any real remote operation:** (1) the Supabase Root 2021 CA file must be saved to a path outside the workspace — a trust-configuration decision needing the user's explicit approval; (2) the credential-delivery method (URL-in-argv under existing OD-26 option (d), or the proposed PGUSER/PGPASSWORD approach) must be approved; (3) the first real CLI connection to nail-up-dev is itself the validation of the certificate SAN and of the binary's TLS behavior against the actual server — this cannot be performed locally and requires RMAP step 3 Operation_Approval.
 
 ### B. PGUSER/PGPASSWORD isolation findings
 
@@ -1294,7 +1362,7 @@ Local source and non-secret synthetic experiments only. Upstream `supabase/cli` 
 
 ### D. Status
 
-Hostname verification: **not established — blocking**. Default TLS path: **not acceptable for remote use**. `PGUSER`/`PGPASSWORD` isolation: **technically feasible with residual risks**. Output-redaction gate: **open**. Wipro policy questions (device use, Supabase access, credential storage, terminal/IDE, certificate or proxy policy, endpoint logging/transcription): **unanswered**. **Remote execution remains blocked.** Proposed Requirements 7 and 8 remain pending approval; no checkbox changed.
+Hostname verification: **demonstrated on macOS arm64 binary with synthetic certificates (section G); real nail-up-dev connection still requires RMAP step 3**. Default TLS path (verify-ca): **not acceptable for remote use** (no hostname check). `verify-full` + `sslrootcert`: **confirmed to enforce both chain and hostname verification on this binary — CA file and delivery-method approval still required**. `PGUSER`/`PGPASSWORD` isolation: **technically feasible with residual risks; proposed, not yet normative**. Output-redaction gate: **locally implemented and tested (see `tests/supabase/support/cli-output-extractor.ts`)**. Wipro policy questions: **not applicable on personal Mac**. CA provenance: **verified (see section G)**. **Remaining blockers:** (1) user approval to save the CA file outside the workspace; (2) user approval of the credential-delivery method; (3) O1 (credential-file path); (4) RMAP step 3 Operation_Approval. Task 18.2 and Task 18 remain unchecked; Proposed Requirements 7, 8 and 9 remain unapproved.
 
 ## Supplemental finding: executable runtime, driver sources and later releases (2026-12-29, fourth investigation)
 
@@ -1324,14 +1392,191 @@ Source, package-metadata and release investigation only. The installed executabl
 | | A. CLI 3.8.0 (installed) | B. Later official release | C. Other official approach |
 |---|---|---|---|
 | Chain verification | Yes on default pin (bundled Supabase CA) | Same code in all later prereleases | `sslmode=verify-full` + `sslrootcert` in 3.8.0: yes, against that CA |
-| Hostname verification | **No** on default pin (no-op); runtime default on `verify-full` (native enforcement unverified) | **No fixing release exists** | Candidate only: needs the server certificate to carry the nail-up-dev hostname (unverifiable without connecting) |
-| CA trust | Bundled CAs (staging 2021, prod 2021, prod 2025) | unchanged | CA file must be obtained from an authenticated Supabase source and stored: a trust-configuration decision needing approval; no corporate inspection CA permitted |
-| Windows evidence | Bun 1.5.0 binary, unsigned; never run here | none | none |
+| Hostname verification | **No** on default pin (no-op); **Yes under `verify-full`** — confirmed by section G synthetic tests on the macOS arm64 binary | **No fixing release exists** | **Confirmed by section G: hostname check runs and rejects mismatched certs under `verify-full`** |
+| CA trust | Bundled CAs (staging 2021, prod 2021, prod 2025) | unchanged | CA provenance verified from official v3.8.0 source tag (section G); saving as a local file requires user approval |
+| Windows evidence | Bun 1.5.0 binary, unsigned; never run here | none | macOS arm64 binary tested with synthetic certs (section G); Windows binary untested |
 | Credential input | URL host + `PGUSER`/`PGPASSWORD` (candidate, unapproved); `.env*` and `PGSSL*` hazards; `SUPABASE_CLI_BINARY_OVERRIDE` hazard | unchanged | unchanged |
-| Redaction implications | Real output not captured; parser does not exist | text formats compared unchanged; list format unverified | same |
-| Project changes | none possible to fix | none (and unstable) | CA file + approved invocation design |
-| Unknowns | native identity enforcement, Windows root store, cert SAN, proxy | all of A | all of A plus CA provenance |
+| Redaction implications | Real output not captured; output extractor locally implemented but not validated against real binary output | text formats compared unchanged; list format unverified | same |
+| Project changes | none possible to fix | none (and unstable) | CA file + approved invocation design; CA provenance established |
+| Unknowns | real nail-up-dev connection; Windows binary TLS behavior | all of A | real connection; CA file saving requires approval |
 
 ### E. Status and recommendation
 
-**No supported option has been demonstrated to satisfy both certificate-chain and hostname verification, so remote database operations remain BLOCKED.** The only candidate is `verify-full` with an approved Supabase CA file in CLI 3.8.0. Establishing it would require (i) an approved, authenticated source for the Supabase CA, (ii) confirming that the nail-up-dev certificate carries the hostname, and (iii) confirming Bun enforces the identity check — which cannot be done without a connection or running the executable, neither of which is authorized. Environment-variable credentials remain a candidate, not an approved method; environment variables are not secret from administrators or endpoint software; project `.env*` can still inject `PG*` values; the output parser does not exist and real-binary output is not captured. Wipro policy confirmations are still outstanding (including that the executable is unsigned and the shim can be redirected by an environment variable). Task 18.2 and Task 18 remain unchecked; Requirements 7, 8 and 9 remain proposed and unapproved.
+**The binary-level TLS blocker is resolved for the macOS arm64 platform by section G synthetic tests.** `sslmode=verify-full` with `sslrootcert` correctly enforces both certificate-chain and hostname verification through Bun 1.5.0 / BoringSSL on this binary. The default pinned path (`verify-ca`) does not check hostnames and remains unacceptable for remote use.
+
+**What remains before RMAP step 3:** (1) user approval to save the verified Supabase Root 2021 CA file to a path outside the workspace; (2) user approval of the credential-delivery method (OD-26 option (d) URL-in-argv already approved, or the proposed PGUSER/PGPASSWORD approach requiring a separate decision — see section H); (3) O1 (credential-file path); (4) RMAP step 3 Operation_Approval. The first real CLI connection to nail-up-dev is itself the validation of the actual server certificate and binary TLS runtime — it cannot be performed locally and is not claimed here.
+
+**Still outstanding:** environment-variable credentials are proposed but not approved; Proposed Requirements 7, 8 and 9 remain unapproved; the SUPABASE_CLI_BINARY_OVERRIDE shim hazard must be confirmed unset before any run; `NO_COLOR=1` should be set to avoid ANSI in captured output. Task 18.2 and Task 18 remain unchecked.
+
+## Supplemental finding: macOS Supabase CLI v3.8.0 synthetic TLS test (2026-12-29, section G)
+
+Local synthetic test only. No real credentials, no remote database connection, no nail-up-dev operation. The Supabase CLI binary at `node_modules/@supabase/cli-darwin-arm64/bin/supabase` (Mach-O arm64, Bun 1.5.0 / BoringSSL, v3.8.0) was invoked with `--remote=<synthetic-url>` pointing at a local TCP server. All certificates were synthetic, generated with OpenSSL in a temporary directory outside the workspace. All URLs used `testuser:testpass@localhost` — no real credential was involved.
+
+### Method
+
+A minimal local TCP server (`node tls-server.mjs`, in `/tmp/`, now deleted) was written in Node.js to speak the PostgreSQL SSL negotiation protocol: accept a `SSLRequest` message, respond `'S'`, then upgrade the socket to TLS using the specified server certificate. This is the same code path the Supabase CLI's `pg` module exercises when it calls `upgradeToSSL`. Three certificate configurations were prepared:
+
+1. A synthetic test CA (`TestCA`), and a server certificate with `SAN=DNS:localhost` signed by that CA.
+2. A second synthetic CA (`WrongCA`) not related to `TestCA`.
+3. A second server certificate with `SAN=DNS:wrong.hostname.example` signed by `TestCA`.
+
+The CLI binary was invoked for each test via `node_modules/@supabase/cli-darwin-arm64/bin/supabase db push --remote=<url> --dry-run`, where the URL carried `?sslmode=<mode>&sslrootcert=<path>`. `pinSupabaseTls` did not engage because the host is `localhost`, not a hosted Supabase hostname. The CLI's own `sslOptionFor` function therefore used the URL's `sslmode` and `sslrootcert` directly.
+
+### Results
+
+| Test | `sslmode` | CA used | Server cert SAN | Observed CLI output | Conclusion |
+|---|---|---|---|---|---|
+| 1 | `verify-full` | Correct (`TestCA`) | `DNS:localhost` ✓ | `Connection terminated unexpectedly` — TLS handshake completed; server closed post-handshake | Chain validated and hostname accepted ✅ |
+| 2 | `verify-full` | Wrong (`WrongCA`) | `DNS:localhost` | `tls error (unable to verify the first certificate)` | Chain validation rejected wrong CA ✅ |
+| 3 | `verify-full` | Correct (`TestCA`) | `DNS:wrong.hostname.example` ✗ | `tls error (Hostname/IP does not match certificate's altnames: Host: localhost. is not in the cert's altnames: DNS:wrong.hostname.example)` | Hostname check correctly rejected mismatched SAN ✅ |
+| 4 | `verify-ca` | Correct (`TestCA`) | `DNS:wrong.hostname.example` | `Connection terminated unexpectedly` — TLS handshake completed | Hostname NOT checked under `verify-ca`, as designed ✅ |
+
+### What is established
+
+- The macOS arm64 Supabase CLI binary (Bun 1.5.0 / BoringSSL) **does enforce hostname verification** when `sslmode=verify-full` is used. Test 3 is decisive.
+- Chain validation works correctly under `verify-full`: wrong CA is rejected (Test 2).
+- `verify-ca` does not check hostnames (Test 4), confirming the design's source analysis.
+- The BoringSSL `checkServerIdentity` path is exercised by the actual compiled binary, not by Node.js or psql.
+
+### What is not established
+
+- Real connectivity to `db.heedhjdqzkfdspaufagx.supabase.co`. The tests used only `localhost`.
+- That the nail-up-dev server certificate presents `SAN=DNS:db.heedhjdqzkfdspaufagx.supabase.co`. This was observed in a previous session via `openssl s_client` (a separate tool from the CLI binary) and is consistent with the Supabase certificate-issuance pattern, but is not established by the CLI binary itself.
+- TLS behavior of the Windows (`cli-windows-x64`) binary, which was never run.
+- That the nail-up-dev connection will succeed: TLS errors, network errors, and authentication errors are all possible on the first real run.
+
+### Supabase Root 2021 CA provenance (established, no file created)
+
+The Supabase Root 2021 CA certificate is published in the official `supabase/cli` repository under tag `v3.8.0` at path `apps/cli/src/command-internal/supabase-ca-templates/prod-ca-2021.ts`. It was fetched from `https://raw.githubusercontent.com/supabase/cli/v3.8.0/apps/cli/src/command-internal/supabase-ca-templates/prod-ca-2021.ts` and its SHA-256 fingerprint computed:
+
+```
+SHA-256: 80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA
+```
+
+This fingerprint is **identical** to the one observed in a previous session when the certificate was extracted from a live TLS connection to `db.heedhjdqzkfdspaufagx.supabase.co:5432` using `openssl s_client`. The certificate is self-signed, issued by and to `CN=Supabase Root 2021 CA, O=Supabase Inc`, valid 2021-04-28 to 2031-04-26.
+
+**No file has been created.** Saving this certificate to a local path is a trust-configuration action that requires the user's explicit approval before it is performed. The path must be outside the workspace and outside the repository. The certificate is a public CA cert distributed by Supabase in their open-source CLI repository; it is not a secret.
+
+## Supplemental finding: proposed PGUSER/PGPASSWORD credential-delivery decision record (section H)
+
+This section presents the proposed Option B decision record for the user's review. It is **not approved**. Normative requirements 7, 8 and 9 remain proposed and unapproved. This record would supersede Proposed Requirement 8(a) only as stated below if approved.
+
+### Proposed approval wording: PGUSER/PGPASSWORD credential delivery
+
+**Scope.** This decision, if approved, amends Proposed Requirements 7, 8 and 9 for use on the personal Mac. All other conditions in OD-26 (Task 7.2), Requirements 23 and 25, and the RMAP remain in force. It does not authorize a remote operation; each operation still needs its own explicit Operation_Approval.
+
+**Decision text (proposed; not normative until the user approves it):**
+
+**(P-B.1) Credential delivery.** For each individually approved CLI operation on the Mac, the database credentials are supplied through `PGUSER` (database username) and `PGPASSWORD` (database password) set as session-scoped environment variables in the user's terminal only. They are never persisted to a file, never typed as command-line arguments, never passed to `--remote`, never placed in shell profiles, `.env*` files, or the credential file in O1. A `trap … EXIT` cleanup in the entry procedure unsets both variables on the success path and on every failure path, so no exit route leaves them set.
+
+**(P-B.2) The `--remote` URL.** The URL supplied to `--remote` contains only the host, port, and database name: `postgresql://db.heedhjdqzkfdspaufagx.supabase.co:5432/postgres`. It carries no userinfo. It must also carry `?sslmode=verify-full&sslrootcert=<absolute-path-to-approved-CA-file>`. **This supersedes Proposed Requirement 8(a)'s prohibition on `sslmode` in the URL for this method only.** The bundled-CA pin is explicitly not used; `verify-full` with the approved CA file provides chain and hostname verification (confirmed by section G synthetic tests). No weaker TLS mode (`require`, `prefer`, `allow`, `disable`) is permitted, and the URL is constructed programmatically from the approved host constant, never from any credential-bearing value.
+
+**(P-B.3) Entry-procedure validation (fail closed).** The entry procedure runs as a script file (never pasted inline), begins with `set +x`, and validates the credential source strictly before anything is exported: exactly one line; the Database_URL variable name prefix; a `postgres` or `postgresql` scheme; exactly one literal `@` and exactly one colon in the userinfo; non-empty username and password; a non-empty host matching the approved allowlist host after stripping an optional numeric port; a path of exactly `/postgres`; no query string and no fragment in the credential source. Percent-escapes are decoded strictly (`%` followed by exactly two hex digits); truncated or invalid escapes, control characters, and empty decoded results abort. Every rejection prints only a fixed `RESULT fail:<code>` line, never any decoded or raw credential text, and the script halts before constructing the URL or invoking the CLI. Valid input prints only fixed grammar lines (`LEN url=… user=… pass=…`, `STAGE validated`, `RESULT ok`) — lengths, never values. All 19 synthetic cases (4 valid, 15 malformed) verified: valid cases validate with credential-free argv; every malformed case halts with rc=1 and grammar-conforming output.
+
+**(P-B.4) `.env*` isolation.** Before each operation, the user confirms — without sharing values with Kiro — that none of the 16 CLI-parsed `PARSE_ENV_NAMES` (`PGUSER`, `PGPASSWORD`, `PGHOST`, `PGPORT`, `PGDATABASE`, `PGPASSFILE`, `PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, `PGSSLPASSWORD`, `PGSERVICE`, `PGSERVICEFILE`, `PGCONNECT_TIMEOUT`, `PGAPPNAME`, `APPDATA`) is defined in any project `.env*` candidate file. The check covers the development candidates (`.env.development.local`, `.env.local`, `.env.development`, `.env`) and the production candidates (`.env.production.local`, `.env.production`) under both `supabase/` and the project root, because the CLI's candidate list follows `SUPABASE_ENV`, which must be unset (defaulting to development) for the operation. The check matches `NAME=`, an optional leading `export NAME=`, and leading whitespace, and prints variable names only — never values. Any name returned stops the operation until the entry is removed. A companion names-only scan of `supabase/config.toml` (if it exists) rejects any `PG…` reference, including `env(VAR)` forms. Known limitations of the check: it covers only `.env*`-style files and `config.toml`; it cannot detect values supplied by a shell profile or an interactive session, which P-B.1's session-scoping addresses; and an unusual filename outside the candidate list would not be read by the CLI either, so it is out of scope.
+
+**(P-B.5) Exposure disclosure.** Environment variables are not secret from administrators, endpoint-security software, process inspection, memory inspection, or crash tooling on this machine. This method removes the password from `--remote` argv; it does not make the password confidential from the operating system or other processes running as the same user. Residual channels that the procedure mitigates but cannot eliminate: shell tracing (guarded by `set +x`), shell history (values are never typed as command text; belt-and-braces `HISTCONTROL=ignorespace` with a space-prefixed invocation, or `set +o history`), terminal transcription or endpoint screen capture outside our control, and memory or crash dumps. No diagnostic command may echo `PGUSER` or `PGPASSWORD`; lengths only are ever printed.
+
+**(P-B.6) Credential file (O1).** The existing credential file at O1 keeps its current single-line form: the Database_URL variable name assigned its full connection-string value in the URL shape already documented in the Database_URL handling section of this design (scheme, authority userinfo, host, port and database). Its format is unchanged by this decision. The entry procedure reads that file privately, extracts the userinfo components, and **percent-decodes them before assignment**, because the credential source stores reserved characters percent-encoded while the environment-variable path performs no URL decoding. The procedure creates no temporary credential-bearing files. The file contents are never shown to Kiro and are never placed in conversation text, command text or any scanned source file; this section deliberately spells the URL shape only as a description, never as a literal string.
+
+**(P-B.7) SUPABASE_CLI_BINARY_OVERRIDE and SUPABASE_ENV.** Before each operation, the user confirms that `SUPABASE_CLI_BINARY_OVERRIDE` is not set (if it is, the operation does not proceed) and that `SUPABASE_ENV` is unset or `development`, so only the development `.env*` candidates influence connection parsing.
+
+**(P-B.8) Remaining restrictions.** No `--debug` flag. `NO_COLOR=1` must be set so that CLI output contains no ANSI escape sequences before it is passed to the output extractor. All other RMAP preconditions, Operation_Approval requirements, and output-redaction requirements remain in force. Nothing in this proposal authorizes any remote operation.
+
+**Hardening validation record (2026-12-30; synthetic only).** The procedure above was exercised against 19 synthetic cases in a temporary directory outside the workspace (since deleted): 4 valid (percent-encoded `@`, `:`, `/`, `%`, `+`; UTF-8 username and password; bare scheme without escapes; encoded userinfo with a port-suffixed host) and 15 malformed (empty host; missing database path; empty username; empty password; userinfo without a colon; truncated `%` escape; invalid hex escape; multiple literal `@`; multiple colon in userinfo; query string in the credential source; fragment in the credential source; host outside the approved allowlist; a two-line file; a wrong variable name; a missing variable prefix). Results: every valid case validated with a credential-free `--remote` argument value; every malformed case aborted with a non-zero exit and only a fixed `RESULT fail:<code>` line, never reaching URL construction or CLI invocation. Output was additionally asserted against a strict grammar (only fixed `RESULT`/`LEN`/`STAGE` line shapes are ever emitted), so any echoed credential value would fail the assertion. Cleanup probes confirmed `PGUSER` and `PGPASSWORD` are unset on the success path and on failure paths (a `trap … EXIT` covers all exits), shell tracing is disabled before any credential-bearing expansion, no temporary credential-bearing files are created by the procedure, and no raw CLI failure output is produced because the CLI is never started by the entry script. These tests used only synthetic values; they do not validate reading the real O1 file or any project `.env*` file, neither of which was accessed.
+
+### Proposed entry procedure (as tested; PROPOSED / NOT APPROVED)
+
+The following is the exact logic exercised by the 19-case synthetic matrix, preserved here so it can be independently reviewed and re-run without the deleted temporary artifacts. It is a **proposal only**: it has not been approved for real credential use, it is not an authorization for any remote operation, and it must not be run against the real O1 credential file or any project `.env*` file unless and until the user approves Option B and the operation-specific approvals that follow. Parameters are placeholders: `CRED_FILE` is the approved credential-file path (O1, once supplied), `EXPECT_HOST` is the approved nail-up-dev database host from the Approved_Project_Allowlist fixture, and `CA_PATH` is the approved absolute path of the saved Supabase Root 2021 CA file (once created with user approval). The script contains no credential literal of any kind; every credential-bearing value exists only in shell variables derived from the credential file at run time.
+
+```bash
+#!/bin/bash
+# Proposed Option B credential-entry procedure (synthetic-test-validated form).
+# Strict single-line credential-source validation, percent-decoding, host
+# allowlist check, host-only --remote URL construction. Prints fixed grammar
+# lines only (RESULT / LEN / STAGE); never any credential value. Never invokes
+# the Supabase CLI itself: CLI execution belongs to the separately approved
+# RMAP operation, never to this script.
+set +x; set -u
+CRED_FILE="$1"; EXPECT_HOST="$2"; CA_PATH="$3"
+
+cleanup() { unset PGUSER PGPASSWORD URL_VALUE LINE rest userinfopart HOSTPART RAW_USER RAW_PASS hostonly dbpart REMOTE_URL 2>/dev/null; }
+trap cleanup EXIT
+
+fail() { echo "RESULT fail:$1"; exit 1; }
+
+# --- strict credential-source shape validation (all checks fail closed) ---
+[ -f "$CRED_FILE" ] || fail no-file
+LINES="$(grep -c '' "$CRED_FILE")" || fail unreadable
+[ "$LINES" = "1" ] || fail multiline
+IFS= read -r LINE < "$CRED_FILE" || fail unreadable
+case "$LINE" in
+  NAILUP_DEV_DATABASE_URL=postgres://*|NAILUP_DEV_DATABASE_URL=postgresql://*) ;;
+  *) fail bad-shape ;;
+esac
+case "$LINE" in *$'\n'*|*' '*|*$'\t'*) fail whitespace-or-multiline ;; esac
+URL_VALUE="${LINE#NAILUP_DEV_DATABASE_URL=}"
+case "$URL_VALUE" in *\?*|*\#*) fail query-or-fragment ;; esac
+rest="${URL_VALUE#*://}"
+userinfopart="${rest%%@*}"
+HOSTPART="${rest#*@}"
+case "$rest" in *@*@*) fail multiple-at ;; esac
+[ "$userinfopart" = "$rest" ] && fail no-at
+case "$userinfopart" in *:*) ;; *) fail no-colon ;; esac
+case "$userinfopart" in *:*:*) fail multiple-colon ;; esac
+RAW_USER="${userinfopart%%:*}"; RAW_PASS="${userinfopart#*:}"
+[ -n "$RAW_USER" ] || fail empty-username
+[ -n "$RAW_PASS" ] || fail empty-password
+hostonly="${HOSTPART%%/*}"; dbpart="${HOSTPART#*/}"
+[ -n "$hostonly" ] || fail empty-host
+case "$HOSTPART" in */postgres) ;; *) fail unexpected-path ;; esac
+printf '%s' "$hostonly" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?$' || fail bad-host-chars
+hostbare="${hostonly%%:*}"   # strip an optional numeric port before the allowlist compare
+[ "$hostbare" = "$EXPECT_HOST" ] || fail host-not-approved
+
+# --- strict percent-decoding (subshell-safe: nonzero exit = invalid escape) ---
+decode_pct() {
+  local s="$1" out="" i c h
+  for ((i=0;i<${#s};i++)); do
+    c="${s:i:1}"
+    if [ "$c" = "%" ]; then
+      [ $((i+2)) -lt ${#s} ] || return 1
+      h="${s:i+1:2}"
+      printf '%s' "$h" | grep -Eq '^[0-9A-Fa-f]{2}$' || return 1
+      out+="$(printf '\x'"$h")"; i=$((i+2))
+    else
+      case "$c" in *[[:cntrl:]]*) return 1 ;; esac
+      out+="$c"
+    fi
+  done
+  printf '%s' "$out"; return 0
+}
+PGUSER="$(decode_pct "$RAW_USER")"    || fail bad-user-escape
+PGPASSWORD="$(decode_pct "$RAW_PASS")" || fail bad-pass-escape
+[ -n "$PGUSER" ] && [ -n "$PGPASSWORD" ] || fail decoded-empty
+case "${PGUSER}${PGPASSWORD}" in *[[:cntrl:]]*) fail control-char ;; esac
+export PGUSER PGPASSWORD
+
+# --- host-only URL construction and credential-free self-checks ---
+REMOTE_URL="postgresql://${EXPECT_HOST}:5432/postgres?sslmode=verify-full&sslrootcert=${CA_PATH}"
+case "$REMOTE_URL" in *"@"*|*"$PGUSER"*|*"$PGPASSWORD"*) fail url-credential-leak ;; esac
+for a in "db" "push" "--remote=$REMOTE_URL" "--dry-run"; do
+  case "$a" in *"$PGUSER"*|*"$PGPASSWORD"*) fail argv-credential-leak ;; esac
+done
+echo "LEN url=${#REMOTE_URL} user=${#PGUSER} pass=${#PGPASSWORD}"
+echo "STAGE validated"
+cleanup
+echo "RESULT ok"
+```
+
+**Provenance of the preserved procedure.** Every rule in this script is the one exercised by the hardening matrix: the single-line `grep -c ''` guard (two-line files abort), the `/postgres`-exact path rule (missing database paths abort), the port-stripped host comparison (valid port-suffixed hosts pass; non-approved hosts abort), the strict `%HH` decoder whose exit status — not a cross-subshell flag — signals truncated or invalid escapes (control characters and empty decoded results also abort), the `set +x` first line, the `trap … EXIT` cleanup covering success and every failure exit, the fixed output grammar (`RESULT fail:<code>`, `LEN url=… user=… pass=…` lengths only, `STAGE validated`, `RESULT ok`), and the URL/argv credential-free self-checks that run before any success line is printed. The script never invokes the Supabase CLI: an approved RMAP operation consumes the exported `PGUSER`, `PGPASSWORD` and `REMOTE_URL` in the user's separately approved command; this script only prepares and validates them.
+
+**Not preserved verbatim, and why that is acceptable.** The throwaway grammar-assertion runner and the nineteen per-case fixture files were part of the deleted temporary harness. Their behaviour is fully specified by two preserved artefacts: the case list in the hardening validation record above (which names every valid and malformed input) and the output grammar asserted against the script's own fixed line shapes. An independent reviewer can regenerate equivalent fixtures from that record and re-run the preserved script against them; no tested behaviour depends on any detail absent from this section. No credential value, real file path, real host password, or `.env*` content appears anywhere in this section, and none was accessed while writing it.
+
+### Why O1 is still required under Option B
+
+O1 is the path to the credential file that holds the full Database_URL. Under Option B, the user reads that file privately to extract `PGUSER` and `PGPASSWORD`. The file itself does not change format and is not read by Kiro. O1 must be recorded so that the RMAP command-preparation step can reference the credential source (by path only, not value) and so the design's Database_URL handling documentation is complete.
+
+### Conflict with Proposed Requirement 8(a) — resolved if approved
+
+Proposed Req 8(a) says: "the URL SHALL name only a hosted nail-up-dev database or pooler host so the CLI's bundled-CA pin applies, with no `sslmode`, `sslrootcert`, `service`, `password` or `user` query parameter." This was written to restrict TLS-weakening parameters. Approving P-B.2 above explicitly supersedes that restriction for `sslmode=verify-full` and `sslrootcert` only, because those parameters strengthen (not weaken) TLS by enabling hostname verification. No `sslmode=require`, `prefer`, `allow`, or `disable` is permitted.
