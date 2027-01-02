@@ -99,6 +99,24 @@ export async function withRollback<T>(client: TxClient, fn: (tx: SqlClient) => P
   return result as T;
 }
 
+export async function captureQueryError(
+  tx: SqlClient,
+  text: string,
+  values?: unknown[],
+): Promise<unknown> {
+  await tx.query("SAVEPOINT expected_query_error");
+  let queryError: unknown;
+  try {
+    await tx.query(text, values);
+  } catch (error) {
+    queryError = error;
+  }
+  // This also undoes the statement if it unexpectedly succeeds.
+  await tx.query("ROLLBACK TO SAVEPOINT expected_query_error");
+  await tx.query("RELEASE SAVEPOINT expected_query_error");
+  return queryError;
+}
+
 // Simulates an API role for the current transaction only.
 export async function asRole(tx: SqlClient, role: Role, userId?: string): Promise<void> {
   const claims = JSON.stringify(userId ? { role, sub: userId } : { role });

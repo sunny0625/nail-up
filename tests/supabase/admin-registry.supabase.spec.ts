@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   asRole,
+  captureQueryError,
   openGuardedClient,
   withRollback,
 } from "./support/db";
@@ -210,24 +211,27 @@ describe("admin registry", () => {
       const missingClaimResult = await tx.query("select private.is_admin() as is_admin");
       expect(missingClaimResult.rows).toEqual([{ is_admin: false }]);
 
-      await expect(
-        tx.query(
+      expect(
+        await captureQueryError(
+          tx,
           "insert into public.admin_users (user_id, created_by) values ($1, $1)",
           [nonAdminId],
         ),
-      ).rejects.toMatchObject({ code: "42501" });
-      await expect(
-        tx.query(
+      ).toMatchObject({ code: "42501" });
+      expect(
+        await captureQueryError(
+          tx,
           "update public.admin_users set created_by = $1 where user_id = $1",
           [nonAdminId],
         ),
-      ).rejects.toMatchObject({ code: "42501" });
-      await expect(
-        tx.query(
+      ).toMatchObject({ code: "42501" });
+      expect(
+        await captureQueryError(
+          tx,
           "delete from public.admin_users where user_id = $1",
           [nonAdminId],
         ),
-      ).rejects.toMatchObject({ code: "42501" });
+      ).toMatchObject({ code: "42501" });
 
       await tx.query("reset role");
       await tx.query("delete from public.admin_users where user_id = $1", [adminId]);
@@ -236,17 +240,18 @@ describe("admin registry", () => {
       expect(revokedResult.rows).toEqual([{ is_admin: false }]);
 
       await asRole(tx, "anon");
-      await expect(
-        tx.query("select private.is_admin() as is_admin"),
-      ).rejects.toMatchObject({ code: "42501" });
+      expect(await captureQueryError(tx, "select private.is_admin() as is_admin")).toMatchObject({
+        code: "42501",
+      });
       const anonRows = await tx.query("select user_id from public.admin_users");
       expect(anonRows.rows).toEqual([]);
-      await expect(
-        tx.query(
+      expect(
+        await captureQueryError(
+          tx,
           "insert into public.admin_users (user_id, created_by) values ($1, null)",
           [nonAdminId],
         ),
-      ).rejects.toMatchObject({ code: "42501" });
+      ).toMatchObject({ code: "42501" });
     });
   });
 });

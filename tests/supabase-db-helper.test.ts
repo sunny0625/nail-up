@@ -7,6 +7,7 @@ import { GuardError } from "./supabase/support/guards";
 import {
   assertMigrationHistory,
   assertNoTestResidue,
+  captureQueryError,
   listLocalMigrationVersions,
   ResidueError,
   withRollback,
@@ -213,5 +214,68 @@ describe("withRollback", () => {
       throw pgError;
     }).catch((e: unknown) => e);
     expect(error).toBe(pgError);
+  });
+});
+
+describe("captureQueryError", () => {
+  it("recovers the transaction after a failed query and preserves its SQLSTATE", async () => {
+    const permissionError = Object.assign(new Error("permission denied"), { code: "42501" });
+    let aborted = false;
+    const { client, calls } = fakeClient((text) => {
+      if (text === "denied query") {
+        aborted = true;
+        return permissionError;
+      }
+      if (text === "ROLLBACK TO SAVEPOINT expected_query_error") {
+        aborted = false;
+        return { rows: [] };
+      }
+      if (aborted) return Object.assign(new Error("transaction is aborted"), { code: "25P02" });
+      return { rows: [] };
+    });
+
+    await withRollback(client, async (tx) => {
+      expect(await captureQueryError(tx, "denied query")).toBe(permissionError);
+      await expect(tx.query("subsequent query")).resolves.toEqual({ rows: [] });
+    });
+
+    expect(calls.map(({ text }) => text)).toEqual([
+      "BEGIN",
+      "SET LOCAL lock_timeout = '5s'",
+      "SET LOCAL statement_timeout = '30s'",
+      "SET LOCAL idle_in_transaction_session_timeout = '60s'",
+      "SAVEPOINT expected_query_error",
+      "denied query",
+      "ROLLBACK TO SAVEPOINT expected_query_error",
+      "RELEASE SAVEPOINT expected_query_error",
+      "subsequent query",
+      "ROLLBACK",
+    ]);
+  });
+
+  it("rolls back the outer transaction when the expected SQLSTATE assertion fails", async () => {
+    const unexpectedError = Object.assign(new Error("unexpected SQL error"), { code: "23505" });
+    const { client, calls } = fakeClient((text) => (text === "query" ? unexpectedError : { rows: [] }));
+
+    await expect(
+      withRollback(client, async (tx) => {
+        expect(await captureQueryError(tx, "query")).toMatchObject({ code: "42501" });
+      }),
+    ).rejects.toThrow();
+    expect(calls[calls.length - 1]?.text).toBe("ROLLBACK");
+  });
+
+  it("rolls back a query that unexpectedly succeeds before returning no error", async () => {
+    let changed = false;
+    const { client } = fakeClient((text) => {
+      if (text === "query") changed = true;
+      if (text === "ROLLBACK TO SAVEPOINT expected_query_error") changed = false;
+      return { rows: [] };
+    });
+
+    await withRollback(client, async (tx) => {
+      expect(await captureQueryError(tx, "query")).toBeUndefined();
+      expect(changed).toBe(false);
+    });
   });
 });

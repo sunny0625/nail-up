@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import supabaseConfig from "../vitest.supabase.config";
+import rootVitestConfig from "../vitest.config";
 import { APPROVED_PROJECT_ALLOWLIST } from "./fixtures/approved-project-allowlist";
 import type { EnvironmentSnapshot } from "./supabase/support/environment";
 import {
@@ -203,6 +204,13 @@ describe("pre-connection guards: TLS and URL examples", () => {
         expect(text).not.toContain(DEV.databaseHost);
       }
     }
+  });
+});
+
+describe("Vitest dotenv boundary", () => {
+  it("disables workspace dotenv loading for the Supabase runner and its scan pre-hook", () => {
+    expect(supabaseConfig).toMatchObject({ envDir: false });
+    expect(rootVitestConfig).toMatchObject({ envDir: false });
   });
 });
 

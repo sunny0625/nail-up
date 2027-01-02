@@ -6,6 +6,7 @@ const projectRoot = fileURLToPath(new URL("./", import.meta.url));
 // Tier 2a configuration. Never selected by `npm test`; reachable only through
 // the approved `test:supabase` script, whose pre-hook runs the Tier 1 scan.
 export default defineConfig({
+  envDir: false,
   resolve: {
     alias: [{ find: /^@\//, replacement: projectRoot }],
   },

@@ -4,6 +4,7 @@ import { defineConfig } from "vitest/config";
 const projectRoot = fileURLToPath(new URL("./", import.meta.url));
 
 export default defineConfig({
+  envDir: false,
   resolve: {
     // Mirrors the `@/*` -> `./*` path alias in tsconfig.json. The pattern only
     // matches "@/...", so scoped packages such as "@testing-library/react" are unaffected.

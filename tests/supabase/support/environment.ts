@@ -6,9 +6,12 @@ export type EnvironmentSnapshot = {
   readonly pgsslNames: readonly string[];
 };
 
-// The only Tier 2a harness reader of the real environment (Requirement 24.25).
-export function readEnvironmentSnapshot(): EnvironmentSnapshot {
-  const databaseUrl = process.env.NAILUP_DEV_DATABASE_URL;
+// This is the single approved environment boundary for the Tier 2a harness and Mac loader.
+export function readEnvironmentSnapshot(databaseUrlOverride?: string): EnvironmentSnapshot {
+  const databaseUrl =
+    databaseUrlOverride === undefined
+      ? process.env.NAILUP_DEV_DATABASE_URL
+      : databaseUrlOverride;
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const tlsOverride = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
   const pgSslNames = Object.keys(process.env).filter((name) => name.toUpperCase().startsWith("PGSSL"));
