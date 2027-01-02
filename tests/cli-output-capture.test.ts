@@ -59,7 +59,7 @@ function line(outcome: AdapterOutcome): string {
 
 function expectSafeLine(outcome: AdapterOutcome, reason?: string): void {
   expect(line(outcome)).toMatch(
-    /^(?:ADAPTER_RESULT fail:[a-z0-9-]+|\{"ok":(?:true|false)(?:,"outcome":"(?:UP_TO_DATE|DRY_RUN_PENDING|FINISHED|LISTED)")?(?:,"versions":\[(?:"\d{14}"(?:,"\d{14}")*)?\])?(?:,"unexpected":\{"hasRoles":(?:true|false),"hasSeeds":(?:true|false),"hasVault":(?:true|false),"hasExtraMigrations":(?:true|false)\})?(?:,"reason":"(?:nonzero-exit|stdout-unrecognised|stderr-unrecognised|credential-pattern|size-exceeded|parse-error|output-withheld)")?\})$/,
+    /^(?:ADAPTER_RESULT fail:[a-z0-9-]+|\{"ok":(?:true|false)(?:,"outcome":"(?:UP_TO_DATE|DRY_RUN_PENDING|DRY_RUN_NO_PENDING|FINISHED|LISTED)")?(?:,"versions":\[(?:"\d{14}"(?:,"\d{14}")*)?\])?(?:,"unexpected":\{"hasRoles":(?:true|false),"hasSeeds":(?:true|false),"hasVault":(?:true|false),"hasExtraMigrations":(?:true|false)\})?(?:,"reason":"(?:nonzero-exit|stdout-unrecognised|stderr-unrecognised|credential-pattern|size-exceeded|parse-error|output-withheld)")?\})$/,
   );
   if (reason !== undefined) expect(JSON.parse(line(outcome)).reason).toBe(reason);
   expect(line(outcome)).not.toContain(CRED_PASS);
@@ -75,9 +75,12 @@ describe("in-memory process capture bridge", () => {
       outcome: "UP_TO_DATE",
     },
     {
-      name: "DRY_RUN_PENDING with empty stdout",
-      stdout: "",
-      stderr: "DRY RUN: migrations will *not* be pushed to the database.\n",
+      name: "DRY_RUN_PENDING with source-confirmed finished stdout",
+      stdout: "Finished supabase db push.\n",
+      stderr:
+        "DRY RUN: migrations will *not* be pushed to the database.\n" +
+        "Would push these migrations:\n" +
+        ` • ${VERSION}_create_test.sql\n`,
       outcome: "DRY_RUN_PENDING",
     },
     {

@@ -1051,7 +1051,7 @@ describe("runMigrationStaticCheck", () => {
     expect(runMigrationStaticCheck({ fs })).toEqual([]);
   });
 
-  it("passes over the real repository (no supabase/migrations yet)", () => {
+  it("passes over the real repository migration set", () => {
     expect(runMigrationStaticCheck({ root: process.cwd() }).map(formatViolation)).toEqual([]);
   });
 });

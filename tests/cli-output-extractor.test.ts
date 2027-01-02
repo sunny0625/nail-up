@@ -35,6 +35,7 @@ const ERROR_DETAIL = "syn-error-detail-9f3a";
 // Known-good migration versions used in success-path fixtures
 const V1 = "20261229135531";
 const V2 = "20261229140000";
+const DRY_RUN_FINISHED_STDOUT = "Finished supabase db push.\n";
 
 // ANSI bold sequence fragments — joined so the ESC literal does not appear raw
 const ESC_CHAR = "\x1b";
@@ -252,7 +253,7 @@ describe("db push: DRY_RUN_PENDING", () => {
   }
 
   it("extracts DRY_RUN_PENDING with one pending migration", () => {
-    const result = extractCliOutput(run(0, "", dryRunStderr([V1])));
+    const result = extractCliOutput(run(0, DRY_RUN_FINISHED_STDOUT, dryRunStderr([V1])));
     assertOk(result, "DRY_RUN_PENDING");
     if (result.ok) {
       expect(result.versions).toEqual([V1]);
@@ -263,7 +264,7 @@ describe("db push: DRY_RUN_PENDING", () => {
   });
 
   it("extracts DRY_RUN_PENDING with two pending migrations", () => {
-    const result = extractCliOutput(run(0, "", dryRunStderr([V1, V2])));
+    const result = extractCliOutput(run(0, DRY_RUN_FINISHED_STDOUT, dryRunStderr([V1, V2])));
     assertOk(result, "DRY_RUN_PENDING");
     if (result.ok) expect(result.versions).toEqual([V1, V2]);
   });
@@ -273,13 +274,16 @@ describe("db push: DRY_RUN_PENDING", () => {
       "DRY RUN: migrations will *not* be pushed to the database.\n" +
       "Would push these migrations:\n" +
       ` \u2022 ${ANSI_BOLD}${V1}_create_test.sql${ANSI_RESET}\n`;
-    const result = extractCliOutput(run(0, "", decorated));
+    const finished = j(ANSI_BOLD, "Finished supabase db push.", ANSI_RESET, "\n");
+    const result = extractCliOutput(run(0, finished, decorated));
     assertOk(result, "DRY_RUN_PENDING");
     if (result.ok) expect(result.versions).toEqual([V1]);
   });
 
   it("sets hasRoles indicator when roles line present", () => {
-    const result = extractCliOutput(run(0, "", dryRunStderr([V1], { roles: true })));
+    const result = extractCliOutput(
+      run(0, DRY_RUN_FINISHED_STDOUT, dryRunStderr([V1], { roles: true })),
+    );
     assertOk(result, "DRY_RUN_PENDING");
     if (result.ok) {
       expect(result.unexpected.hasRoles).toBe(true);
@@ -288,23 +292,48 @@ describe("db push: DRY_RUN_PENDING", () => {
   });
 
   it("sets hasSeeds indicator when seeds line present", () => {
-    const result = extractCliOutput(run(0, "", dryRunStderr([V1], { seeds: true })));
+    const result = extractCliOutput(
+      run(0, DRY_RUN_FINISHED_STDOUT, dryRunStderr([V1], { seeds: true })),
+    );
     assertOk(result, "DRY_RUN_PENDING");
     if (result.ok) expect(result.unexpected.hasSeeds).toBe(true);
   });
 
   it("sets hasVault indicator when vault/skip line present", () => {
-    const result = extractCliOutput(run(0, "", dryRunStderr([V1], { vault: true })));
+    const result = extractCliOutput(
+      run(0, DRY_RUN_FINISHED_STDOUT, dryRunStderr([V1], { vault: true })),
+    );
     assertOk(result, "DRY_RUN_PENDING");
     if (result.ok) expect(result.unexpected.hasVault).toBe(true);
   });
 
-  it("extracts DRY_RUN_PENDING with no pending migrations (up-to-date dry run)", () => {
-    // When there's nothing to push, there is no "Would push..." line
+  it("extracts the source-confirmed no-pending dry-run result", () => {
     const stderr = "DRY RUN: migrations will *not* be pushed to the database.\n\n";
-    const result = extractCliOutput(run(0, "", stderr));
-    assertOk(result, "DRY_RUN_PENDING");
+    const result = extractCliOutput(
+      run(0, "Remote database is up to date.\n", stderr),
+    );
+    assertOk(result, "DRY_RUN_NO_PENDING");
     if (result.ok) expect(result.versions).toEqual([]);
+  });
+
+  it("rejects a pending plan when the source-confirmed finished stdout is missing", () => {
+    assertWithheld(
+      extractCliOutput(run(0, "", dryRunStderr([V1]))),
+      "stdout-unrecognised",
+    );
+  });
+
+  it("rejects a dry run with no status line", () => {
+    const stderr = "DRY RUN: migrations will *not* be pushed to the database.\n\n";
+    assertWithheld(extractCliOutput(run(0, "", stderr)), "stdout-unrecognised");
+  });
+
+  it("rejects an up-to-date status that conflicts with a migration plan", () => {
+    const stderr = dryRunStderr([V1]);
+    assertWithheld(
+      extractCliOutput(run(0, "Remote database is up to date.\n", stderr)),
+      "stdout-unrecognised",
+    );
   });
 
   it("withholds when stdout is non-empty during dry run", () => {
@@ -320,7 +349,7 @@ describe("db push: DRY_RUN_PENDING", () => {
       `Would push these migrations:\n` +
       ` \u2022 ${V1}_create_test.sql\n` +
       j("Error: ", CRED_URL) + "\n";
-    const result = extractCliOutput(run(0, "", stderr));
+    const result = extractCliOutput(run(0, DRY_RUN_FINISHED_STDOUT, stderr));
     assertWithheld(result, "credential-pattern");
     assertNoLeak(result, CRED_PASSWORD, CRED_USER);
   });
@@ -331,7 +360,10 @@ describe("db push: DRY_RUN_PENDING", () => {
       "Would push these migrations:\n" +
       ` \u2022 ${V1}_create_test.sql\n` +
       "UNEXPECTED unknown line here\n";
-    assertWithheld(extractCliOutput(run(0, "", stderr)), "stderr-unrecognised");
+    assertWithheld(
+      extractCliOutput(run(0, DRY_RUN_FINISHED_STDOUT, stderr)),
+      "stderr-unrecognised",
+    );
   });
 
   it("withholds when a migration bullet has a malformed version", () => {
@@ -339,14 +371,20 @@ describe("db push: DRY_RUN_PENDING", () => {
       "DRY RUN: migrations will *not* be pushed to the database.\n" +
       "Would push these migrations:\n" +
       " \u2022 not_a_version_create.sql\n";
-    assertWithheld(extractCliOutput(run(0, "", stderr)));
+    assertWithheld(
+      extractCliOutput(run(0, DRY_RUN_FINISHED_STDOUT, stderr)),
+      "stderr-unrecognised",
+    );
   });
 
   it("withholds on truncated dry-run stderr (no newline at end)", () => {
     // Truncation: DRY RUN line present but Would push line is cut mid-line
     const stderr = "DRY RUN: migrations will *not* be pushed to the database.\nWould push the";
     // "Would push the" is not the exact expected line, so it must be withheld
-    assertWithheld(extractCliOutput(run(0, "", stderr)));
+    assertWithheld(
+      extractCliOutput(run(0, DRY_RUN_FINISHED_STDOUT, stderr)),
+      "stderr-unrecognised",
+    );
   });
 });
 
@@ -720,7 +758,7 @@ describe("hasExtraMigrations: caller-comparison contract", () => {
       "DRY RUN: migrations will *not* be pushed to the database.\n" +
       "Would push these migrations:\n" +
       ` \u2022 ${V1}_create_test.sql\n`;
-    const result = extractCliOutput(run(0, "", stderr));
+    const result = extractCliOutput(run(0, DRY_RUN_FINISHED_STDOUT, stderr));
     assertOk(result, "DRY_RUN_PENDING");
     if (result.ok) {
       expect(result.unexpected.hasExtraMigrations).toBe(false);

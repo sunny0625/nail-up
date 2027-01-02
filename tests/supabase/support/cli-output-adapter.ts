@@ -56,9 +56,25 @@ export type AdapterFailCode =
   | "capture-unexpected"
   | "starter-platform"
   | "starter-target"
+  | "target-url"
+  | "target-config"
+  | "target-scheme"
+  | "target-host"
+  | "target-port"
+  | "target-database"
+  | "target-credentials"
+  | "target-query"
+  | "target-sslmode"
+  | "target-ca"
+  | "starter-input"
+  | "starter-runtime"
   | "starter-executable"
   | "starter-config"
+  | "starter-ca-preflight"
+  | "starter-migrations"
   | "starter-cleanup"
+  | "starter-output"
+  | "no-pending-migrations"
   | "unexpected";
 
 export type AdapterOutcome =
@@ -184,7 +200,13 @@ function toSafeExtractResult(value: unknown): CliExtractResult | null {
     return { ok: false, reason: result.reason as RedactionCode };
   }
 
-  const outcomes = ["UP_TO_DATE", "DRY_RUN_PENDING", "FINISHED", "LISTED"] as const;
+  const outcomes = [
+    "UP_TO_DATE",
+    "DRY_RUN_PENDING",
+    "DRY_RUN_NO_PENDING",
+    "FINISHED",
+    "LISTED",
+  ] as const;
   const versions: string[] = [];
   if (
     result.ok !== true ||

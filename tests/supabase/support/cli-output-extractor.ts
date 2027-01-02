@@ -32,6 +32,7 @@ const MAX_STREAM_BYTES = 65_536; // 64 KB
 export type CliOutcome =
   | "UP_TO_DATE"
   | "DRY_RUN_PENDING"
+  | "DRY_RUN_NO_PENDING"
   | "FINISHED"
   | "LISTED"
   | "OUTPUT_WITHHELD";
@@ -226,7 +227,7 @@ export function extractCliOutput(result: CliRunResult): CliExtractResult {
     const listResult = tryExtractMigrationList(rawStdout, rawStderr);
     if (listResult !== null) return listResult;
 
-    // --- Attempt: db push dry-run (stderr-based) ---
+    // --- Attempt: db push dry-run ---
     const dryRunResult = tryExtractDryRun(rawStdout, rawStderr);
     if (dryRunResult !== null) return dryRunResult;
 
@@ -322,8 +323,11 @@ function tryExtractDryRun(stdout: string, stderr: string): CliExtractResult | nu
   // Dry-run indicator must be present in stderr
   if (!stderr.includes(STDERR_DRY_RUN)) return null;
 
-  // stdout must be empty (dry run does not apply anything)
-  if (stdout.trim() !== "") {
+  // v3.8.0 prints an up-to-date status for no work, or a finished status after a plan.
+  const stdoutTrimmed = stdout.trimEnd();
+  const reportsUpToDate = stdoutTrimmed === STDOUT_UP_TO_DATE;
+  const reportsFinished = stdoutTrimmed === STDOUT_FINISHED;
+  if (!reportsUpToDate && !reportsFinished) {
     return { ok: false, reason: "stdout-unrecognised" };
   }
 
@@ -377,6 +381,22 @@ function tryExtractDryRun(stdout: string, stderr: string): CliExtractResult | nu
     return { ok: false, reason: "stderr-unrecognised" };
   }
 
+  if (reportsUpToDate) {
+    if (versions.length > 0 || seenWouldPush || hasRoles || hasSeeds || hasVault) {
+      return { ok: false, reason: "stdout-unrecognised" };
+    }
+    return {
+      ok: true,
+      outcome: "DRY_RUN_NO_PENDING",
+      versions: [],
+      unexpected: { ...NO_UNEXPECTED },
+    };
+  }
+
+  if (versions.length === 0 && !hasRoles && !hasSeeds && !hasVault) {
+    return { ok: false, reason: "stderr-unrecognised" };
+  }
+
   return {
     ok: true,
     outcome: "DRY_RUN_PENDING",
@@ -410,7 +430,7 @@ function tryExtractPushSuccess(stdout: string, stderr: string): CliExtractResult
   }
 
   // "Finished supabase db push." — migration(s) applied
-  if (stdoutTrimmed.includes(STDOUT_FINISHED)) {
+  if (stdoutTrimmed === STDOUT_FINISHED) {
     // Parse stderr for the applying-migration lines and consent line.
     // Verified from push.integration.test.ts line 377:
     //   "Applying migration <14-digit>_<name>.sql..."

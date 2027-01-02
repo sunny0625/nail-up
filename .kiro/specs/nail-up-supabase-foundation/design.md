@@ -1469,7 +1469,18 @@ This section presents the proposed Option B decision record for the user's revie
 
 **(P-B.1) Credential delivery.** For each individually approved CLI operation on the Mac, the database credentials are supplied through `PGUSER` (database username) and `PGPASSWORD` (database password) set as session-scoped environment variables in the user's terminal only. They are never persisted to a file, never typed as command-line arguments, never passed to `--remote`, never placed in shell profiles, `.env*` files, or the credential file in O1. A `trap … EXIT` cleanup in the entry procedure unsets both variables on the success path and on every failure path, so no exit route leaves them set.
 
-**(P-B.2) The `--remote` URL.** The URL supplied to `--remote` contains only the host, port, and database name: `postgresql://db.heedhjdqzkfdspaufagx.supabase.co:5432/postgres`. It carries no userinfo. It must also carry `?sslmode=verify-full&sslrootcert=<absolute-path-to-approved-CA-file>`. **This supersedes Proposed Requirement 8(a)'s prohibition on `sslmode` in the URL for this method only.** The bundled-CA pin is explicitly not used; `verify-full` with the approved CA file provides chain and hostname verification (confirmed by section G synthetic tests). No weaker TLS mode (`require`, `prefer`, `allow`, `disable`) is permitted, and the URL is constructed programmatically from the approved host constant, never from any credential-bearing value.
+**(P-B.2) The `--remote` URL.** This proposed URL contains only the host, port, and database name: `postgresql://db.heedhjdqzkfdspaufagx.supabase.co:5432/postgres`. It carries no userinfo. It must also carry `?sslmode=verify-full&sslrootcert=<absolute-path-to-approved-CA-file>`. **This supersedes Proposed Requirement 8(a)'s prohibition on `sslmode` in the URL for this method only.** The bundled-CA pin is explicitly not used; `verify-full` with the approved CA file provides chain and hostname verification (confirmed by section G synthetic tests). No weaker TLS mode (`require`, `prefer`, `allow`, `disable`) is permitted, and the URL is constructed programmatically from the approved host constant, never from any credential-bearing value. This remains a proposed no-userinfo method and is not the selected option (d) runtime contract; the local option (d) starter requires nonempty URL credentials entered through the hidden prompt.
+
+## Task 18.2 readiness reconciliation
+
+This additive note clarifies which earlier RMAP blockers were superseded by later local work and which still prevent an operation. It grants no CLI or remote-operation authority.
+
+- **Capture and output:** the local in-memory capture core and Darwin arm64 production starter are implemented and covered by synthetic tests. Earlier statements that no bridge or extractor exists are historical. The starter has never been invoked; actual CLI output grammar, target announcement, TLS against nail-up-dev and remote connectivity remain unverified. The stdin-envelope adapter remains for synthetic/already-formed input and must not be used with a file containing real CLI output.
+- **Earlier TLS configuration gap (historical):** section G established with synthetic certificates that the Darwin arm64 v3.8.0 binary enforces CA-chain and hostname validation for `sslmode=verify-full` with `sslrootcert`. This does not establish the nail-up-dev server certificate or a real connection. At the time of this earlier note, the starter did not provide the approved CA path or TLS mode. The local starter was subsequently updated to require both; the default pinned `verify-ca` path does not verify hostnames and is not acceptable.
+- **Recorded decisions and open approvals:** Task 7.2 selected OD-26 option (d), accepting that the full URL is visible in the CLI process arguments for permitted commands. `db push --dry-run` is permitted to be considered, but still needs a distinct Operation_Approval; the OD-26 decision is not that approval. Option B (`PGUSER`/`PGPASSWORD`) and Proposed Requirements 7–10 remain proposals, not approved input/TLS policy. The current starter requires a credential-bearing URL and rejects query parameters, so it supports neither Option B nor the proposed `verify-full` URL configuration. CA-file creation at the recorded path needs explicit approval, and O1 remains an outstanding path-only prerequisite; the file contents must never be shown to the agent.
+- **Executor and platform:** the latest RMAP instruction permits a Windows path only subject to Wipro-policy compatibility, with a personal Mac as an alternative. The current starter is Darwin arm64 only and cannot run on Windows. The operation approval must name the executor and machine; if the current starter is selected, that machine must be Darwin arm64. No executor or machine is selected by this note.
+- **Preflight and result:** the approved local preflight must confirm the single migration `20261229135531_private_schema_and_helpers.sql` (version `20261229135531`), Static_Migration_Check and Tier 1 status, pinned package identity, target and environment restrictions, and a P-B.4 names-only scan with no prohibited PostgreSQL environment-variable names or `PG…` config references. The scan does not require `.env*` files themselves to be absent and must not disclose values. A future approved dry-run is successful only if the existing extractor returns `DRY_RUN_PENDING`, exactly `["20261229135531"]`, and all unexpected-change indicators false, followed by an exact comparison with the local inventory and user review confirming no role, seed, vault or other unexpected changes. Non-zero exit, capture failure/overflow, unknown output, target or inventory mismatch, or TLS/certificate/auth/network error means fixed withheld output and immediate stop. No weaker TLS retry, apply, history check or query is covered.
+- **Planning text reconciliation:** the old “exactly the expected four changes” preflight is superseded by checking the actual branch/status and reviewing any present local changes; it does not require recreating an obsolete change set. The earlier capture and TLS findings remain as historical evidence, subject to the later implementation and section G results above. Task 18.2 remains incomplete until its separately approved operation and all required RMAP verification steps are complete.
 
 **(P-B.3) Entry-procedure validation (fail closed).** The entry procedure runs as a script file (never pasted inline), begins with `set +x`, and validates the credential source strictly before anything is exported: exactly one line; the Database_URL variable name prefix; a `postgres` or `postgresql` scheme; exactly one literal `@` and exactly one colon in the userinfo; non-empty username and password; a non-empty host matching the approved allowlist host after stripping an optional numeric port; a path of exactly `/postgres`; no query string and no fragment in the credential source. Percent-escapes are decoded strictly (`%` followed by exactly two hex digits); truncated or invalid escapes, control characters, and empty decoded results abort. Every rejection prints only a fixed `RESULT fail:<code>` line, never any decoded or raw credential text, and the script halts before constructing the URL or invoking the CLI. Valid input prints only fixed grammar lines (`LEN url=… user=… pass=…`, `STAGE validated`, `RESULT ok`) — lengths, never values. All 19 synthetic cases (4 valid, 15 malformed) verified: valid cases validate with credential-free argv; every malformed case halts with rc=1 and grammar-conforming output.
 
@@ -1580,3 +1591,329 @@ O1 is the path to the credential file that holds the full Database_URL. Under Op
 ### Conflict with Proposed Requirement 8(a) — resolved if approved
 
 Proposed Req 8(a) says: "the URL SHALL name only a hosted nail-up-dev database or pooler host so the CLI's bundled-CA pin applies, with no `sslmode`, `sslrootcert`, `service`, `password` or `user` query parameter." This was written to restrict TLS-weakening parameters. Approving P-B.2 above explicitly supersedes that restriction for `sslmode=verify-full` and `sslrootcert` only, because those parameters strengthen (not weaken) TLS by enabling hostname verification. No `sslmode=require`, `prefer`, `allow`, or `disable` is permitted.
+
+## Task 18.2 TLS URL support and local starter update (2026-12-31)
+
+This source trace and code change supersede the preceding readiness note's statement that the starter cannot use the verified TLS configuration. They do not authorize a CLI run or remote operation.
+
+### Pinned CLI v3.8.0 source evidence
+
+The installed `node_modules/supabase/package.json` and `node_modules/@supabase/cli-darwin-arm64/package.json` identify version `3.8.0` and the Darwin arm64 native package. The installed packages contain the Node shim and native binary, not the CLI's TypeScript implementation. The authoritative implementation trace was therefore checked against the public `supabase/cli` `v3.8.0` source, which resolves to commit `edb86b937cc7130d711efe9f4e3015289c31dc5b`:
+
+- `apps/cli/src/command-internal/db-config.layer.ts`: the `db-url` target calls `parseConnectionString(dbUrl, ...)`, then calls `pinSupabaseTls`. The pinning helper returns an explicit `sslmode` connection unchanged, so explicit `verify-full` is not replaced by the hosted-Supabase default.
+- `apps/cli/src/command-internal/db-config.parse.ts`: URL `searchParams` supplies `sslmode` and `sslrootcert` (URL values take precedence over service and `PG*` fallback values); `verify-full` is in the accepted mode set and invalid modes fail parsing. Both values are returned in the `PgConnInput`; `sslrootcert` is a filesystem path, not inline certificate data.
+- The same parser documents `application_name` as a forwarded PostgreSQL runtime parameter and parses `connect_timeout` as a numeric seconds value. The starter therefore permits only those two optional query keys, with local bounds on their values; other query parameters remain rejected because they can change connection selection or session behavior.
+- `apps/cli/src/command-internal/db-connection.service.ts`: `PgConnInput.sslrootcert` is documented as the CA-bundle path used to verify the server certificate.
+- `apps/cli/src/command-internal/db-connection.sql-pg.layer.ts`: the driver reads `cfg.sslrootcert` as UTF-8 CA contents and passes those bytes to the TLS configuration. For `verify-full`, `sslOptionFor` sets `rejectUnauthorized: true`, carries the CA and original server name, and does not replace the runtime hostname identity check. `sslConfigsFor` returns only the TLS configuration for `verify-full`, with no plaintext fallback. The `verify-ca` branch explicitly disables hostname checking and is not accepted by this starter.
+- The prior section G synthetic-certificate tests recorded that the Darwin arm64 binary rejected both a wrong CA and a wrong hostname under `verify-full`. They were not rerun for this task; no CLI binary was executed here.
+
+### Starter contract after the local-only update
+
+`tests/supabase/support/cli-output-starter.ts` accepts only a credential-bearing nail-up-dev URL with one `sslmode=verify-full` and one `sslrootcert` whose decoded value is the exact absolute approved path `~/.supabase/nail-up-dev/prod-ca-2021.crt` under the current home directory. It additionally allows a single `application_name` and a single bounded `connect_timeout`; duplicates, absent/malformed required values, weaker modes, and all other query parameters fail before the injected child starter is called. The URL must use the allowlisted host, the default or port 5432, and database `postgres`, with nonempty well-formed percent-encoded credentials. Target failures return fixed reason categories only; no URL component is included. The path is checked lexically against that fixed absolute path; the code does not test whether the file exists or read its contents. The CLI will read the CA file when eventually invoked, so the existing CA materialization and fingerprint approval remains required.
+
+The fixed URL still travels as the single `--remote` argument under already-recorded OD-26 option (d); that accepted exposure is unchanged. The full URL, CA path, and captured streams are not logged, persisted, or included in adapter output. The bounded in-memory capture, adapter, extractor grammar, executable resolver, target restrictions and Darwin arm64 scope are unchanged. `tests/cli-output-starter.test.ts` exercises only synthetic URLs and fake child streams; it does not invoke the production starter or launch a process.
+
+**Option distinction:** the host-only URL plus session `PG*` variables belongs only to proposed Option B. It is not the OD-26 option (d) design and is not implemented. Under option (d), the credential-bearing URL, with only the required TLS query parameters, is passed as the single `--remote` argument.
+
+### Remaining gates
+
+OD-26 option (d) is already recorded, but a separate Operation_Approval for the exact `db push --dry-run` remains mandatory. Option B remains proposed and unapproved; it is not a prerequisite while proceeding under the already-selected option (d). The official CA file has since been provisioned and passed the actual local verifier (see the provisioning record below). O1 credential-source handling and the approved runtime input flow remain unresolved; the operation-specific approval must name the executor and machine. The current starter supports Darwin arm64 only. Real nail-up-dev certificate behavior, CLI output grammar/target announcement, and connectivity remain unverified. Task 18.2 remains unchecked.
+
+### Local-only CA preflight verifier (2026-12-31)
+
+`tests/supabase/support/cli-ca-preflight.ts` provides a read-only, dependency-injected verifier for the exact approved path `~/.supabase/nail-up-dev/prod-ca-2021.crt` and the established SHA-256 fingerprint:
+
+`80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA`
+
+The verifier opens the exact path read-only with `O_NOFOLLOW`, checks the opened handle's metadata for a regular file, reads from that same handle, accepts only one PEM certificate block with no trailing content, parses it with Node's X.509 certificate implementation, and requires an exact `fingerprint256` match. This avoids following a final-component symlink or checking one file and reading a replacement. Path mismatch, open/metadata/read/close failure, empty or unparsable content, additional PEM blocks/trailing content, and fingerprint mismatch return only fixed failure codes. It does not expose certificate bytes or filesystem error details, log, create, repair, or change permissions on a file.
+
+This preflight supersedes the earlier TLS-starter note that CA-path checking was lexical only: URL validation still checks the exact path lexically, and the added preflight now validates the opened file and certificate.
+
+The starter awaits this preflight before resolving the CLI executable, preparing its temporary workspace, or starting the injected child. Its test seam accepts an injected verifier; the production entrypoint uses the read-only Node implementation. Synthetic tests inject fake metadata, bytes, parser results, and errors, and do not read the approved CA path.
+
+This synthetic evidence verifies the local component contract only. At the time this checkpoint was recorded, no CA file had been created or read.
+
+**Official CA provisioning and verification (2026-12-31; local-only):** following the user's explicit, limited authorization, the certificate was retrieved from `supabase/cli` v3.8.0 source file `apps/cli/src/command-internal/supabase-ca-templates/prod-ca-2021.ts` at pinned commit `edb86b937cc7130d711efe9f4e3015289c31dc5b`. The extracted certificate was independently parsed by Node X.509 and OpenSSL before installation; both reported the approved SHA-256 fingerprint `80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA`. It was atomically installed at `/Users/sukhbirsingh/.supabase/nail-up-dev/prod-ca-2021.crt`. Final read-only checks confirmed a regular non-symlink file owned by the current user with mode `0600`, a destination directory with mode `0700`, valid X.509 parsing by Node and OpenSSL, and the exact fingerprint. The production `verifyApprovedCaFile` preflight also returned success for the approved path. No certificate contents were displayed, logged, or persisted elsewhere.
+
+This records only local certificate provisioning and verification. It changes no TLS/trust-store policy and does not invoke the production starter or Supabase CLI, access credentials, connect to Supabase, authorize a remote operation, or complete Task 18.2. The real CLI operation, target behavior, and remote TLS handshake remain unverified.
+
+### Broader Task 18.2 local-readiness audit (2026-12-31; no CLI or remote operation)
+
+The personal Mac on macOS Apple Silicon (`Darwin arm64`) was selected for and used for these local checks. The package metadata identifies root `supabase@3.8.0`, lockfile version 3, and the optional `@supabase/cli-darwin-arm64@3.8.0` package with Darwin/arm64 metadata. The starter's `resolvePinnedSupabaseCliBinary` validation and an independent metadata/path check confirmed the registry lock records, installed package identity, absolute executable path `/Users/sukhbirsingh/Desktop/prsnl_projects/Test-Nail-Up/nail-up/node_modules/@supabase/cli-darwin-arm64/bin/supabase`, regular executable file, non-symlink package and binary, and exact real paths. The executable was not run.
+
+The non-secret allowlist fixes the target as `nail-up-dev` at `db.heedhjdqzkfdspaufagx.supabase.co`; URL validation fixes the database path to `/postgres`, permits only the default or `5432` port, requires nonempty well-formed percent-encoded credentials, and requires `sslmode=verify-full` plus the exact approved CA path. It also permits only the optional `application_name` (1-63 printable ASCII characters) and `connect_timeout` (integer 1-60 seconds) query parameters; duplicates, malformed values, and all other parameters fail closed. These optional values do not change target or TLS policy. The approved CA file passed `verifyApprovedCaFile` on this machine.
+
+**Fixed target-validation diagnostics and in-memory URL preparation.** The Node entrypoint first reads the URL from pipe stdin, then the starter parses and prepares it only in memory before strict target validation. Preparation rejects empty/overlong/whitespace/control or unparsable input as `target-url`; fragments, duplicate query keys (including duplicate TLS keys), unknown or credential/source-selector keys, empty query segments, and invalid optional values fail as fixed `target-query`. It accepts only optional `application_name` (1-63 printable ASCII characters) and `connect_timeout` (integer 1-60 seconds), each at most once. It preserves the original scheme, userinfo, host, port, and database path without serialization, replaces any single existing `sslmode` and `sslrootcert` value, and inserts either if absent. The prepared query contains exactly `sslmode=verify-full` and `sslrootcert=/Users/sukhbirsingh/.supabase/nail-up-dev/prod-ca-2021.crt`, plus valid supported optional values. Duplicate TLS parameters are rejected, not collapsed. The prepared URL then passes the existing strict checks: `target-config`, `target-scheme`, `target-host`, `target-port`, `target-database`, and `target-credentials`. Strict `target-sslmode` and `target-ca` checks remain in place as post-preparation invariants. All failures emit only fixed categories, never URL-derived text, and occur before CA-file preflight, migration inventory, executable resolution, or child startup. A CA-file preflight failure remains `starter-ca-preflight`.
+
+The Supabase Dashboard's **Connect > Direct connection** string is a standard PostgreSQL URI; reserved credential characters must be percent-encoded. To avoid manual query-editing errors:
+
+1. In the Dashboard, select `nail-up-dev` and choose **Connect > Direct connection**. Use that URI only as the input to the documented hidden Terminal prompt. Do not paste it into Copilot/chat, a shell command, shell history, a saved file, or an online URL encoder.
+2. Keep the URI credentials in its userinfo and preserve the Dashboard URI as provided. The local starter changes only the in-memory query: it replaces or inserts the approved TLS values above before strict validation. Thus a single `sslmode=require`, a single wrong `sslrootcert`, or either missing TLS parameter is normalized without weakening the required `verify-full` mode or approved CA path.
+3. If either TLS key appears more than once, or any unsupported, unknown, credential/source-selector, duplicate, or invalid optional query key is present, the starter stops with fixed `target-query`; it does not discard or reinterpret that parameter. Correct the source URI privately or stop.
+
+The original URL is never printed, logged, saved, or passed to the CLI. Only the prepared in-memory URL is used for the fixed dry-run; as already documented for OD-26 option (d), that prepared URL is present in the child process arguments while the CLI runs. Do not substitute another host, database, port, TLS mode, or CA path, and do not weaken the strict target checks.
+
+**Configuration gap:** `supabase/config.toml` is absent, while the starter currently creates a symlink to that path in its isolated project. Its runtime significance has not been established without invoking the CLI; do not invoke the starter until the missing project-config behavior is resolved. No config file was created.
+
+The only local migration SQL filename is `20261229135531_private_schema_and_helpers.sql`, so the filename-only local inventory is exactly `["20261229135531"]`. The starter now checks local `.sql` filenames before executable resolution/child startup and requires that exact unique 14-digit inventory. For captured output, it accepts only `DRY_RUN_PENDING` with the exact same version set; missing, extra, duplicate, malformed, or unexpected versions and `UP_TO_DATE` are withheld. This is a starter-specific result gate; the generic extractor grammar is unchanged. Synthetic tests also cover nonzero status, unknown/malformed output, launch/stream errors, abnormal close and overflow, all fail-closed.
+
+**O1/path-only boundary:** no O1 path was supplied or accessed, and no credential file was opened. If an approved credential handoff later uses the existing user-managed file, O1 is only its absolute filesystem path, outside the repository/workspace; no credential value or URL is needed in chat. The records disagree about the file's line format: C13 describes a line containing only the URL value, while proposed Option B section H describes a variable assignment. Section H is unapproved and is not to be used under option (d); resolve the credential-source/input procedure before any credential-backed operation rather than infer a format. The starter itself accepts a runtime URL and does not read O1. No `.env` file or environment-variable value was inspected; the P-B.4 names-only check was not run under this task's boundary.
+
+Focused local validation passed: 7 test files, 709 tests; Tier 1 scanner, typecheck, targeted ESLint, and `git diff --check` passed. Tests use synthetic child behavior; the production starter, CLI binary, database, and remote project were not invoked. These results do not resolve the missing project-config behavior, O1/runtime credential handoff, real CLI output/TLS behavior, or the distinct Operation_Approval for `supabase db push --dry-run` to `nail-up-dev`.
+
+### Task 18.2 follow-up: config resolution and local URL handoff
+
+**Pinned CLI configuration evidence (v3.8.0, commit `edb86b937cc7130d711efe9f4e3015289c31dc5b`).** The earlier configuration-gap statement above is superseded. `apps/cli/src/command-internal/db-config.read.ts` says a missing config file yields defaults; `packages/config/src/io/lib/paths.ts` treats config-probe stat failures as absent, and `packages/config/docs/cli-config-loading.md` says no config file loads as `null`. The docs also specify that all `CliConfig` keys are optional and schema defaults form the effective config. The v3.8.0 `--db-url` flag is a hidden deprecated alias for `--remote=<url>`; the starter correctly uses `--remote`. Therefore a URL-targeted dry-run does not require `supabase/config.toml`; no minimum fields or fabricated project settings are needed. A dangling symlink to the absent config target is probed as nonexistent and uses defaults, so the starter no longer creates that link.
+
+The isolated workspace now contains only its private `tmp` directory and the `supabase/migrations` symlink to the fixed repository migration directory. Before executable resolution, the starter requires the migration directory and every entry to be regular non-symlink paths with exact real paths, then checks the exact expected migration version. Synthetic tests verify that the workspace has no config link and that symlinked migration directories/files are rejected. The migration symlink remains an intentional, exact link to the one reviewed directory; no other repository files are exposed through the workspace.
+
+**OD-26 option (d) input handoff.** The local `.mjs` starter entrypoint accepts only FIFO/pipe stdin, bounds the URL to 4,096 bytes plus exactly one LF transport terminator, rejects empty/non-ASCII/malformed UTF-8, multiline, unterminated and oversized input, clears its byte buffer after decoding, and drops its local string reference after the starter returns. These are best-effort reference releases, not secure memory erasure: JavaScript strings are immutable, runtimes may retain copies until garbage collection, and the CLI process argument remains visible to local process inspection while the child runs. That `--remote=<url>` argv exposure is explicitly accepted under OD-26 option (d), not treated as an unresolved vulnerability. The entrypoint does not read a credential file or environment variable, persist or print the URL, or accept command/flag/workdir/executable input. The starter retains the existing target, `verify-full`, exact CA-path, CA-preflight, fixed executable/argv and output-capture gates.
+
+**Manual interaction boundary (not performed here).** The already-approved operation is limited to one `supabase db push --dry-run` against `nail-up-dev`; it does not authorize applying migrations or any other operation. Use standalone macOS Terminal.app outside VS Code/Copilot. To open it at the actual repository root without assuming a path:
+
+1. In VS Code Explorer, use the context menu on the top-level workspace folder and choose **Copy Path**.
+2. In Finder, choose **Go > Go to Folder…** (Command-Shift-G), paste that locally copied folder path, and press Return. Verify the folder is the active `nail-up` workspace by its top-level `package.json`, `supabase/` and `tests/`.
+3. In Finder, move to the parent folder (Command-Up) and select the `nail-up` folder. Choose **Services > New Terminal at Folder**. If that service is unavailable, enable **System Settings > Keyboard > Keyboard Shortcuts > Services > Files and Folders > New Terminal at Folder**, then repeat.
+4. In the new Terminal window, run `pwd -P`, `git rev-parse --show-toplevel`, `git branch --show-current` and `node --version`. Continue only if the first two paths are identical, the branch is `mac`, and Node reports `v26.0.0`.
+
+The draft below repeats those repository, branch, entrypoint and Node-version checks before it reads terminal input. It fails closed unless the physical current directory is exactly the Git root, the support directory resolves inside that root, the root `package.json` parses to the exact package name `nail-up`, and the entrypoint and its registration module are regular non-symlink files at their expected repository paths. The original grep-style ERE was unescaped and matched the actual package, but could also match a nested `"name"` property; the draft now parses the JSON root property instead. The `/usr/bin/env` invocation removes inherited `BASH_ENV`, `SHELLOPTS` and `BASHOPTS` only for this child; Bash profiles/rc files are disabled, history and tracing are disabled inside it, and no user shell configuration is changed. A harmless echo-off test and a harmless echo-restoration test run before the Database URL prompt. `read -r -s` suppresses input echo; the terminal's original settings are restored and verified before Node starts, and the EXIT trap retries restoration on ordinary exit, failure, HUP, INT, QUIT, TERM and TSTP.
+
+The final handoff uses Bash's builtin `printf` in a real pipeline: `printf '%s\n' "$nailup_url" | node ...`. The URL is read only from `/dev/tty`, is not part of the shell's invocation arguments or history, is not exported, and is not written to a file. Bash 3.2.57 on macOS supplies pipe/FIFO-style stdin to Node for this pipeline; this is validated by `tests/supabase/support/cli-output-stdin-pipe.test.sh` using only a synthetic value. The FIFO requirement in the entrypoint is unchanged. The pipeline's last command is Node, so `$?` immediately after it is the entrypoint's exit status; the shell variable is unset immediately afterward and again by EXIT cleanup.
+
+Do not manually edit the Dashboard URL's query. Enter the complete PostgreSQL URL on one line at the hidden prompt; the Node starter prepares the approved TLS query in memory after the pipe bridge decodes input and before strict target validation. Reserved or non-ASCII credential characters must be percent-encoded in the URL; do not enter literal whitespace, CR, or additional lines. The wrapper itself appends the single LF transport terminator, which the bridge removes before URL validation. `starter-input` means the bridge received no pipe bytes or rejected the byte framing/encoding before calling the starter; it does not identify which input condition occurred. The entrypoint now reports unexpected setup/import exceptions as the separate fixed `starter-runtime` code.
+
+```bash
+/usr/bin/env -u BASH_ENV -u SHELLOPTS -u BASHOPTS /bin/bash --noprofile --norc -s <<'BASH'
+set +o history
+set +x
+unset nailup_url package_name echo_probe echo_confirmation restore_probe restore_confirmation
+unset entry_capture entry_output entry_status entry_line node_status STARTER_RESULT_LINE STARTER_RESULT_EXIT STARTER_COMPLETION_MARKER
+
+current_root=$(/bin/pwd -P) || exit 1
+repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 1
+branch=$(git branch --show-current 2>/dev/null) || exit 1
+support_root=$(cd tests/supabase/support 2>/dev/null && /bin/pwd -P) || exit 1
+if [ "$current_root" != "$repo_root" ] ||
+   [ "$support_root" != "$current_root/tests/supabase/support" ] ||
+   [ "$branch" != "mac" ] ||
+   [ ! -f package.json ] ||
+   [ -L package.json ] ||
+   [ ! -f tests/supabase/support/cli-output-starter.entry.mjs ] ||
+   [ -L tests/supabase/support/cli-output-starter.entry.mjs ] ||
+   [ ! -f tests/supabase/support/cli-output-starter-register.mjs ] ||
+   [ -L tests/supabase/support/cli-output-starter-register.mjs ] ||
+   [ ! -f tests/supabase/support/cli-output-starter-result.sh ] ||
+   [ -L tests/supabase/support/cli-output-starter-result.sh ]; then
+  printf '%s\n' 'Repository verification failed; no operation started.' >&2
+  exit 1
+fi
+if [ "$(node --version 2>/dev/null)" != "v26.0.0" ]; then
+  printf '%s\n' 'Node version verification failed; no operation started.' >&2
+  exit 1
+fi
+package_name=$(node -e 'const fs=require("node:fs"); const manifest=JSON.parse(fs.readFileSync("package.json","utf8")); process.stdout.write(typeof manifest.name === "string" ? manifest.name : "");' 2>/dev/null) || {
+  printf '%s\n' 'Package manifest verification failed; no operation started.' >&2
+  exit 1
+}
+if [ "$package_name" != "nail-up" ]; then
+  printf '%s\n' 'Package name verification failed; no operation started.' >&2
+  exit 1
+fi
+unset package_name
+. tests/supabase/support/cli-output-starter-result.sh || {
+  printf '%s\n' 'Result validator verification failed; no operation started.' >&2
+  exit 1
+}
+if ! /bin/stty -a </dev/tty | /usr/bin/grep -Eq '(^|[[:space:]])echo([[:space:]]|$)'; then
+  printf '%s\n' 'Terminal did not start with echo enabled; no URL read.' >&2
+  exit 1
+fi
+tty_state=$(/bin/stty -g </dev/tty) || exit 1
+
+cleanup() {
+  cleanup_status=$?
+  trap - EXIT
+  trap '' HUP INT QUIT TERM TSTP
+  if [ -n "${tty_state:-}" ]; then
+    /bin/stty "$tty_state" </dev/tty || cleanup_status=1
+  fi
+  unset nailup_url package_name tty_state echo_probe echo_confirmation restore_probe restore_confirmation
+  unset echo_status confirmation_status restore_status restore_confirmation_status read_status entry_status
+  unset entry_capture entry_output entry_line node_status STARTER_RESULT_LINE STARTER_RESULT_EXIT STARTER_COMPLETION_MARKER
+  exit "$cleanup_status"
+}
+
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 131' QUIT
+trap 'exit 143' TERM
+trap 'exit 148' TSTP
+
+/bin/stty -echo </dev/tty || exit 1
+if ! /bin/stty -a </dev/tty | /usr/bin/grep -Eq '(^|[[:space:]])-echo([[:space:]]|$)'; then
+  printf '%s\n' 'Echo-off verification failed; no URL read.' >&2
+  exit 1
+fi
+printf '%s' 'Echo-off test: type HIDDEN-CHECK and press Return. It must not appear: ' >/dev/tty || exit 1
+IFS= read -r echo_probe </dev/tty
+echo_status=$?
+printf '\n' >/dev/tty
+if [ "$echo_status" -ne 0 ] || [ "$echo_probe" != "HIDDEN-CHECK" ]; then exit 1; fi
+printf '%s' 'If HIDDEN-CHECK was not visible, type HIDDEN-OK; otherwise press Ctrl+C: ' >/dev/tty || exit 1
+IFS= read -r echo_confirmation </dev/tty
+confirmation_status=$?
+printf '\n' >/dev/tty
+if [ "$confirmation_status" -ne 0 ] || [ "$echo_confirmation" != "HIDDEN-OK" ]; then exit 1; fi
+
+/bin/stty "$tty_state" </dev/tty || exit 1
+if ! /bin/stty -a </dev/tty | /usr/bin/grep -Eq '(^|[[:space:]])echo([[:space:]]|$)'; then
+  printf '%s\n' 'Echo-restoration verification failed; no URL read.' >&2
+  exit 1
+fi
+printf '%s' 'Echo-on test: type RESTORE-CHECK and press Return. It must appear: ' >/dev/tty || exit 1
+IFS= read -r restore_probe </dev/tty
+restore_status=$?
+printf '\n' >/dev/tty
+if [ "$restore_status" -ne 0 ] || [ "$restore_probe" != "RESTORE-CHECK" ]; then exit 1; fi
+printf '%s' 'If RESTORE-CHECK was visible, type RESTORE-OK; otherwise press Ctrl+C: ' >/dev/tty || exit 1
+IFS= read -r restore_confirmation </dev/tty
+restore_confirmation_status=$?
+printf '\n' >/dev/tty
+if [ "$restore_confirmation_status" -ne 0 ] || [ "$restore_confirmation" != "RESTORE-OK" ]; then exit 1; fi
+
+/bin/stty -echo </dev/tty || exit 1
+if ! /bin/stty -a </dev/tty | /usr/bin/grep -Eq '(^|[[:space:]])-echo([[:space:]]|$)'; then
+  printf '%s\n' 'Echo-off verification failed; no URL read.' >&2
+  exit 1
+fi
+printf '%s' 'nail-up-dev Database_URL (hidden): ' >/dev/tty || exit 1
+IFS= read -r -s nailup_url </dev/tty
+read_status=$?
+printf '\n' >/dev/tty
+/bin/stty "$tty_state" </dev/tty || exit 1
+if [ "$read_status" -ne 0 ] || [ -z "$nailup_url" ]; then exit 1; fi
+if ! /bin/stty -a </dev/tty | /usr/bin/grep -Eq '(^|[[:space:]])echo([[:space:]]|$)'; then
+  printf '%s\n' 'Echo-restoration verification failed; no operation started.' >&2
+  exit 1
+fi
+printf '%s\n' 'Terminal echo restoration verified.' >/dev/tty
+unset echo_probe echo_confirmation restore_probe restore_confirmation
+
+entry_capture=$(
+  printf '%s\n' "$nailup_url" | node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types \
+    tests/supabase/support/cli-output-starter.entry.mjs \
+    2> >(if IFS= read -r -n 1 stderr_byte; then printf '\035'; fi
+         while IFS= read -r stderr_line; do :; done
+         printf '\034')
+  node_status=$?
+  exit "$node_status"
+)
+node_status=$?
+case "$entry_capture" in
+  *$'\034') entry_output=${entry_capture%$'\034'} ;;
+  *) entry_output=''; node_status=1 ;;
+esac
+unset entry_capture
+unset nailup_url
+
+normalize_starter_output "$entry_output" "$node_status"
+entry_status=$STARTER_RESULT_EXIT
+printf '%s\n' "$STARTER_RESULT_LINE" >/dev/tty || entry_status=1
+STARTER_COMPLETION_MARKER="STARTER_COMPLETION node_exit=$node_status wrapper_exit=$entry_status"
+printf '%s\n' "$STARTER_COMPLETION_MARKER" >/dev/tty || {
+  if [ "$entry_status" -eq 0 ]; then entry_status=1; fi
+}
+unset entry_output node_status
+exit "$entry_status"
+BASH
+```
+
+The harmless text `HIDDEN-CHECK` must not appear while typed; if it appears, press Ctrl+C and do not enter a URL. Proceed only after the script's hidden confirmation. The harmless text `RESTORE-CHECK` must appear while typed; if it does not, press Ctrl+C and do not proceed. Both probes are read from `/dev/tty` only and are never passed to Node. The Database URL is entered only at the hidden prompt. `read -s` suppresses echo while reading; the procedure restores and verifies the original terminal settings before the pipe starts Node. The Bash `EXIT` trap retries exact terminal restoration and unsets the shell variable after success, read failure, entrypoint failure, and handled HUP/INT/QUIT/TERM/TSTP. **Unavoidable limit:** no trap can handle SIGKILL, power loss, or a terminal disappearing before restoration; this procedure cannot promise echo recovery in those cases. If echo remains off in a still-open terminal, the user may manually restore a conventional mode with `/bin/stty sane </dev/tty` (this is recovery, not exact restoration).
+
+The Node normalizer parses the extractor's internal structured JSON and emits only `ADAPTER_RESULT ok:dry-run-pending:20261229135531` for the exact expected migration with every unexpected-change indicator false, or `ADAPTER_RESULT fail:<allowlisted-code>` for a fixed failure. Handled results return normally without a generic stack trace; the shell derives a failing wrapper exit from any fixed failure line. A Bash process substitution consumes stderr without displaying it and writes only a fixed control-byte marker if any stderr byte exists, then writes the trailing capture sentinel. The shell captures Node stdout plus those fixed markers so command substitution cannot silently strip extra trailing lines. It accepts only one exact allowlisted stdout result line terminated by exactly one LF, with no stderr marker and the appropriate Node status. Unknown, malformed, truncated (including a missing line terminator), extra, or stderr output is withheld as `ADAPTER_RESULT fail:starter-output`; Node startup failures are also reduced to this fixed output while their nonzero process status is preserved. The wrapper prints the validated result line and `STARTER_COMPLETION node_exit=<status> wrapper_exit=<status>` only; it never prints captured Node diagnostics or raw CLI output. Success requires `ADAPTER_RESULT ok:dry-run-pending:20261229135531` and `STARTER_COMPLETION node_exit=0 wrapper_exit=0`. An expected adapter failure may show `node_exit=0 wrapper_exit=1`, because the Node entrypoint returns normally with its fixed failure line and the wrapper is authoritative for the result status. Any fixed failure, missing/malformed output, nonzero status, or unexpected-change indicator means stop; do not retry. Share only the approved result and completion lines. A previously reported `STARTER_NODE_EXIT 1` marker and visible generic stack trace are from an older reporting wrapper, not this documented command. System-level monitoring outside this local code is not controlled by the harness.
+
+For the expected pending result, the safe line is `ADAPTER_RESULT ok:dry-run-pending:20261229135531`. Extractor JSON such as `{"ok":false,"reason":"stdout-unrecognised"}` is an internal value only and is converted by the Node normalizer into `ADAPTER_RESULT fail:stdout-unrecognised`; JSON is never an approved terminal result.
+
+**O1 clarification.** No O1 path is required under option (d) when the URL is manually supplied through this local hidden-input procedure; the implementation does not read a credential file. Earlier O1/file-format notes describe a file-based handoff or the unapproved Option B proposal and are superseded for option (d). Option B remains unapproved and unimplemented. No path or URL was requested, provided, read or accessed here.
+
+The stdin-input tests use synthetic bytes and an injected callback. The workspace/migration tests use synthetic child streams and temporary synthetic files. The user reported that the first manual attempt returned `ADAPTER_RESULT fail:starter-input`, printed a generic Node stack, and showed the older `STARTER_NODE_EXIT 1` marker; no URL was shared. Inspection found the cause: the entrypoint destructured four module exports from a three-element `Promise.all`, assigning the stdin reader from the wrong module and leaving it undefined. The call failed before stdin could be read or the starter callback invoked, and the broad catch mislabeled that wiring exception as `starter-input`. The entrypoint now binds the exports from their correct modules and reports unexpected setup/import exceptions as `starter-runtime`; synthetic pipe-entrypoint tests pass. The old marker and visible stack came from the legacy reporting wrapper; the current documented command captures and filters Node output.
+
+The user later reported `ADAPTER_RESULT fail:starter-target` with `STARTER_COMPLETION node_exit=1 wrapper_exit=1` and successful terminal echo restoration; no URL was shared. Under the code at that time, `starter-target` meant the pipe input decoded and then the URL validator rejected it, before CA preflight, migration inventory, executable resolution, or child startup. The old result did not identify which URL field failed. The validator now reports only a fixed category (`target-url`, `target-config`, `target-scheme`, `target-host`, `target-port`, `target-database`, `target-credentials`, `target-query`, `target-sslmode`, or `target-ca`). A subsequent manual result was `target-sslmode` with Node/wrapper status 1. Under the then-current check order, this meant `sslmode` was missing or present once with a value other than `verify-full`; a duplicate was rejected earlier as `target-query`. No value was shared, so the exact mismatch is unknown. No migration application or remote migration-history verification has been reported. Task 18.2 remains unchecked pending a safe result from the corrected wrapper and its remaining acceptance checks.
+
+A later manual attempt reported `{"ok":false,"reason":"stdout-unrecognised"}` and status 1. The source of that fixed reason is `extractCliOutput` after captured child output failed its approved stdout grammar; the starter-specific Node normalizer then preserved the extractor result as JSON, and the then-current Bash allowlist accepted that JSON failure form for terminal display. This was an output-protocol mismatch, not evidence that URL preparation changed the target or output channel. The Node normalizer now consumes that internal JSON and emits `ADAPTER_RESULT fail:stdout-unrecognised`; the shell rejects the old JSON form and every extra or unrecognized output byte/line. This report does not disclose the raw CLI output or establish the remote operation's outcome. Task 18.2 remains unchecked.
+
+### Source-backed v3.8.0 dry-run output correction (local-only)
+
+Local package metadata identifies Supabase CLI v3.8.0; the installed native package does not include the readable TypeScript implementation. The pinned public `supabase/cli` source at commit `edb86b937cc7130d711efe9f4e3015289c31dc5b` establishes the output the starter must handle:
+
+- `db-config.layer.ts` resolves a `--remote=<database URL>` target and calls `commandTarget.announce`. `command-target.layer.ts` writes `Target: <text>\n` to stderr; `target-identity.ts` renders the database-URL target as `custom Postgres (<host>:<port>)`. The fixed starter now removes only the exact `nail-up-dev` target banner from captured stderr in memory. A wrong or repeated banner remains unrecognized. It is never printed.
+- In text mode (the default `--output-format`), `db-push-core.ts` writes `DRY RUN: migrations will *not* be pushed to the database.` to stderr before connecting. A pending plan writes `Would push these migrations:` and ` • <filename>` rows to stderr, then the common text-mode tail writes `Finished supabase db push.` plus a newline to stdout. The success text is ANSI-styled in an interactive terminal; the extractor strips ANSI before matching. When there is no work, the earlier up-to-date branch writes `Remote database is up to date.\n` to stdout and returns before the `Finished...` line. The starter removes only the exact approved target announcement from stderr; it does not transform stdout.
+- The previous pending-plan extractor rejected the source-confirmed `Finished supabase db push.` stdout line as `stdout-unrecognised`. The extractor now accepts that exact status only with a valid dry-run stderr structure; an empty or other stdout value still fails closed. It recognizes the exact up-to-date-plus-dry-run combination as internal `DRY_RUN_NO_PENDING`; the starter projects that to `ADAPTER_RESULT fail:no-pending-migrations` because the required migration is absent. Only the exact expected pending version can produce `ADAPTER_RESULT ok:dry-run-pending:20261229135531`.
+
+The reported `ADAPTER_RESULT fail:stdout-unrecognised` remains **outcome unknown** because no raw streams are available or requested. Under the code active for that attempt, the exact source-confirmed no-pending structure was already recognized, while the source-confirmed pending structure's `Finished...` stdout was not; the latter is therefore a concrete explanation for a pending-plan run, but the fixed diagnostic alone cannot prove which output was received. No diagnostic requires or permits sharing raw output. In the current capture implementation, this extractor result can occur only after the CLI child has been started and closed with exit status 0. It does not prove a successful database connection, a recognized dry-run, or migration application.
+
+Nonzero CLI output remains wholly uninspected and maps to the fixed `nonzero-exit` code. Authentication/connection, TLS/CA, permission, and migration-history failures are not split into distinct diagnostics: doing so would require inspecting variable error text, contrary to the approved failure-redaction rule. Synthetic cases for those categories all verify the same generic withholding behavior.
+
+Synthetic regression tests include the source-confirmed pending completion line, ANSI-decorated output, missing completion output, no-pending output, contradictory/malformed output, nonzero failures, exact expected migration enforcement and safe terminal projection. The focused run passed 204 tests in 4 files. Tier 1 passed (5 tests; 2 skipped), typecheck, targeted ESLint, Bash syntax and `git diff --check` passed. No CLI, wrapper, credential, CA contents, or remote operation was used for this correction. Task 18.2 remains unchecked. If the separately approved manual dry-run is repeated, share only its fixed `ADAPTER_RESULT` and `STARTER_COMPLETION` lines. A `no-pending-migrations` result is a stop condition, not authorization to apply or verify anything.
+
+**Readiness and next steps (historical checkpoint).** At the time this note was written, only the user-run dry-run had been reported and no migration had been applied. The later user-reported apply and history-verification outcomes are recorded in "Current user-reported migration outcomes" below and in `tasks.md`.
+
+**Dedicated local apply path (implementation checkpoint; not executed during implementation).** The apply path is separate from the dry-run entrypoint and result validator. It reuses the hidden-input bridge and in-memory URL preparation, strict `nail-up-dev` host/port/database allowlist, `sslmode=verify-full`, exact approved CA path and CA preflight, pinned CLI resolution, isolated environment, bounded in-memory capture, and safe output handling. Before pinned executable resolution or child startup, it requires the local SQL migration inventory to consist of exactly `20261229135531_private_schema_and_helpers.sql`. Its only argv is the source-verified v3.8.0 operation `db push --yes --remote=<validated URL>`; the entrypoint accepts no command, flags, environment overrides, executable path, target URL, or migration name arguments. It does not use `--dry-run`, `--include-all`, seed/roles flags, reset, repair, rollback, or any alternate target selection.
+
+The apply extractor accepts success only for zero process exit, the exact approved target announcement, the source-confirmed `--yes` consent line for one migration on the approved host and port, the exact `Applying migration 20261229135531_private_schema_and_helpers.sql...` stderr line, and exact `Finished supabase db push.` stdout. The generic v3.8.0 extractor must also return `FINISHED` with exactly version `20261229135531` and no unexpected indicators. Unexpected stderr, target/output mismatch, capture errors/overflow, nonzero exit, absent or different migration, and no-pending output all fail closed. The separate terminal allowlist emits only `ADAPTER_RESULT ok:applied:20261229135531` for that exact result; otherwise it emits an approved fixed failure code. The Node entrypoint never displays raw streams or the URL, and the shell wrapper consumes stderr and prints only the safe result plus `STARTER_COMPLETION node_exit=<status> wrapper_exit=<status>`.
+
+The inventory check is local and occurs before starting the CLI; it cannot establish a changed remote state after the previously recorded dry-run. The previously approved dry-run must still be current and show exactly this migration. If it is stale or no longer known to be valid, stop and obtain the required separate approval before repeating it. A new explicit apply Operation_Approval is always required. The apply result is not migration-history verification and must not be described as proof that the history matches.
+
+**Protected apply Terminal procedure (historical; do not rerun).** This one-time apply was reported successful in the user-run evidence above. The following is retained to document the procedure, not as the next action. Do not run it again. Before the reported apply, from the verified repository root and after the required approval, the user ran:
+
+```bash
+/usr/bin/env -u BASH_ENV -u SHELLOPTS -u BASHOPTS /bin/bash --noprofile --norc tests/supabase/support/cli-output-apply-terminal.sh
+```
+
+The wrapper itself checks the physical repository root, `mac` branch, Node `v26.0.0`, package name, and required regular non-symlink support files before reading input. It sources `tests/supabase/support/cli-output-apply-result.sh`, performs the hidden-input and echo-off/echo-restoration probes, reads the URL only from `/dev/tty` with echo disabled, restores and verifies the exact saved terminal state, then passes it through a genuine stdin pipe to `cli-output-apply.entry.mjs`. It drains Node stderr without displaying or persisting it and captures only Node stdout plus a stderr-byte marker/end sentinel. It fails closed if the sentinel is missing, stderr was nonempty, output is extra/malformed, or Node exits nonzero. `normalize_apply_capture` calls `normalize_apply_starter_output`; the wrapper emits only the fixed `ADAPTER_RESULT` line and `STARTER_COMPLETION node_exit=<status> wrapper_exit=<status>` result lines (in addition to its fixed prompts and preflight failure output). On a fixed failure it returns nonzero; success requires exactly `ADAPTER_RESULT ok:applied:20261229135531` and `STARTER_COMPLETION node_exit=0 wrapper_exit=0`. On failure the result is `ADAPTER_RESULT fail:<approved-code>` with a nonzero wrapper status. The URL is never placed in the wrapper command text, Node entrypoint argv, an environment variable, or a file. The existing starter subsequently passes the validated URL to the pinned Supabase CLI as its fixed `--remote=<URL>` argument, as recorded by the prior OD-26 decision.
+
+Do not run `cli-output-apply.entry.mjs` directly or substitute a different command. The wrapper does not remove the need for the separate apply approval naming `db push --yes`, migration `20261229135531_private_schema_and_helpers.sql`, and target `nail-up-dev`. After a successful apply result, a distinct approval is required for remote `migration list` history verification. Only after history exactly matches the local inventory should the user inspect the `private` schema and `status_transitions` in the Supabase Dashboard. Dashboard inspection is not evidence that the remote history check passed.
+
+`tests/supabase/support/cli-output-apply-terminal.test.sh` exercises the wrapper with a PTY and a synthetic Node stub; it does not run the Supabase CLI or perform a remote operation. No apply, remote operation, or history verification occurred during local wrapper implementation or testing. Task 18.2 remains unchecked.
+
+After a separately approved apply, a distinct approval is required for remote `migration list` history verification. Only after the history exactly matches the local inventory should the user inspect the `private` schema and `status_transitions` in the Supabase Dashboard. Dashboard inspection is not evidence that the remote history check passed. No apply, remote operation, or history verification occurred during this local implementation.
+
+### User-reported migration apply and history-verification preparation
+
+The user reported the protected apply result for migration `20261229135531`:
+
+```text
+ADAPTER_RESULT ok:applied:20261229135531
+STARTER_COMPLETION node_exit=0 wrapper_exit=0
+```
+
+This is user-run apply evidence only. It does not establish that the remote migration history matches the local migration inventory, and Task 18.2 remains unchecked.
+
+**Pinned CLI source contract.** Supabase CLI v3.8.0 source at commit `edb86b937cc7130d711efe9f4e3015289c31dc5b` defines the read-only command as `supabase migration list --remote=<database URL> --output-format json`. `list.command.ts` declares a database URL target and the global JSON output format. `list.handler.ts` calls `listRemoteMigrations` and loads local migration filenames. `migration-history.ts` implements the remote read as `SELECT version FROM supabase_migrations.schema_migrations ORDER BY version`; no SQL write operation is part of this listing path. Machine JSON output is one compact JSON object followed by LF; the output layer attaches the announced target's kind, host, and port, while the target announcement itself is written to stderr. The implementation accepts only the pinned target and exact matching local/remote migration row, and rejects absent, duplicate, extra, malformed, or ambiguous rows.
+
+**Protected user-run procedure (not authorized or executed yet).** The dedicated wrapper is `tests/supabase/support/cli-output-history-terminal.sh`. From the repository root, after separately approving this read-only remote verification, the user will run:
+
+```bash
+/usr/bin/env -u BASH_ENV -u SHELLOPTS -u BASHOPTS /bin/bash --noprofile --norc tests/supabase/support/cli-output-history-terminal.sh
+```
+
+It follows the existing protected hidden-input wrapper pattern and reuses the fixed URL validator, `sslmode=verify-full`, approved CA preflight, pinned CLI resolver, isolated environment, bounded capture, and safe output pipeline. Only this operation is fixed: `migration list --remote=<validated URL> --output-format json`. It reads the URL from `/dev/tty` with echo disabled, restores and verifies terminal settings, and passes the URL through stdin to the entrypoint. Raw CLI streams are not displayed or persisted. Success is allowed only as:
+
+```text
+ADAPTER_RESULT ok:history-matched:20261229135531
+STARTER_COMPLETION node_exit=0 wrapper_exit=0
+```
+
+All mismatches and capture/runtime errors produce a fixed failure result and nonzero wrapper exit. No verification wrapper, Supabase CLI, or remote operation was run during implementation. A separate explicit user approval is required before running the wrapper. Even a successful history result does not finish Task 18.2; the remaining Dashboard check is to verify the created `private` schema and `status_transitions` table after migration history matches.
+
+**Migration 2 RMAP infrastructure (local implementation checkpoint).** Migration-aware runner support now distinguishes Migration 1 from Migration 2. Migration 1 retains exact version `20261229135531` and filename `20261229135531_private_schema_and_helpers.sql` plus its established success lines. Migration 2 requires exact local inventory versions `20261229135531` and `20270101131605` and exact filenames; a pending dry-run may contain only `20270101131605`, an apply may report only that applied version, and history may contain only the exact ordered local/remote pair. Dedicated dry-run, apply and history entrypoints, result gates and protected Terminal wrappers are `cli-output-migration2-dry-run.entry.mjs`, `cli-output-migration2-apply.entry.mjs`, `cli-output-migration2-history.entry.mjs`, `cli-output-migration2-*-result.sh`, and `cli-output-migration2-*-terminal.sh`. They preserve hidden URL input, separate capture, fixed target/TLS/CA protections and fail-closed allowlisting. No remote operation was run during implementation and synthetic tests do not establish remote outcomes; the later user-reported operation results are recorded below.
+
+## Current user-reported migration outcomes (2027-01-02)
+
+This status update supersedes earlier readiness and implementation notes in this document that describe Migration 1 or Migration 2 remote operations, apply, or history verification as outstanding or not yet performed. Those statements remain historical records of their respective checkpoints.
+
+- **Migration 1 — `20261229135531_private_schema_and_helpers.sql`:** the user reports that the dry-run passed, the migration was applied on the personal Apple Silicon Mac, and remote migration history matched.
+- **Migration 2 — `20270101131605_admin_registry_and_is_admin.sql`:** the user reports successful dry-run (`ADAPTER_RESULT ok:dry-run-pending:20270101131605`), apply (`ADAPTER_RESULT ok:applied:20270101131605`), and remote history verification (`ADAPTER_RESULT ok:history-matched:20270101131605`) on the personal Apple Silicon Mac. Each returned `STARTER_COMPLETION node_exit=0 wrapper_exit=0`. The user also reports that the Supabase Dashboard visually confirms `public.admin_users`, `private.is_admin()`, both expected authenticated SELECT policies, and enabled RLS. Migration 2 is applied and remote history is verified on `nail-up-dev`.
+- **Task status:** Task 18.2 remains complete. Tasks 19.1 and 19.2 remain complete; parent Task 19 and Task 19.3 remain unchecked because the Tier 2a test has not been executed.
+- **Unchanged decisions and execution boundary:** the user-run migration operations on the personal Mac do not amend OD-26 or designate that machine for Tier 2a. Tier 2a remains designated for Kiro on Windows; Wipro policy for using the development Database_URL remains unconfirmed. OD-03's MFA/TOTP decision remains unresolved, and this update does not add an `aal2` condition or select an enforcement mechanism.

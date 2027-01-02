@@ -59,7 +59,7 @@ function lineOf(o: AdapterOutcome): string {
 
 // Strict grammar for every possible adapter output line.
 const ADAPTER_LINE_RE =
-  /^(?:ADAPTER_RESULT fail:[a-z0-9-]+|\{"ok":(?:true|false)(?:,"outcome":"(?:UP_TO_DATE|DRY_RUN_PENDING|FINISHED|LISTED|OUTPUT_WITHHELD)")?(?:,"versions":\[(?:"\d{14}"(?:,"\d{14}")*)?\])?(?:,"unexpected":\{"hasRoles":(?:true|false),"hasSeeds":(?:true|false),"hasVault":(?:true|false),"hasExtraMigrations":(?:true|false)\})?(?:,"reason":"(?:nonzero-exit|stdout-unrecognised|stderr-unrecognised|credential-pattern|size-exceeded|parse-error|output-withheld)")?\})$/;
+  /^(?:ADAPTER_RESULT fail:[a-z0-9-]+|\{"ok":(?:true|false)(?:,"outcome":"(?:UP_TO_DATE|DRY_RUN_PENDING|DRY_RUN_NO_PENDING|FINISHED|LISTED|OUTPUT_WITHHELD)")?(?:,"versions":\[(?:"\d{14}"(?:,"\d{14}")*)?\])?(?:,"unexpected":\{"hasRoles":(?:true|false),"hasSeeds":(?:true|false),"hasVault":(?:true|false),"hasExtraMigrations":(?:true|false)\})?(?:,"reason":"(?:nonzero-exit|stdout-unrecognised|stderr-unrecognised|credential-pattern|size-exceeded|parse-error|output-withheld)")?\})$/;
 
 function assertGrammar(o: AdapterOutcome): void {
   expect(lineOf(o)).toMatch(ADAPTER_LINE_RE);
@@ -91,7 +91,7 @@ describe("approved success structures", () => {
       "DRY RUN: migrations will *not* be pushed to the database.\n" +
       "Would push these migrations:\n" +
       ` \u2022 ${V1}_private_schema_and_helpers.sql\n`;
-    const o = run(envelope(0, "", stderr));
+    const o = run(envelope(0, "Finished supabase db push.\n", stderr));
     expect(o.ok).toBe(true);
     const parsed = JSON.parse(lineOf(o));
     expect(parsed.outcome).toBe("DRY_RUN_PENDING");
